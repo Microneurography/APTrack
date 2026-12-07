@@ -26,7 +26,8 @@
 #include "LfpLatencyProcessorVisualizer.h"
 #include "LfpLatencyProcessor.h"
 
-LfpLatencyProcessorVisualizer::LfpLatencyProcessorVisualizer(LfpLatencyProcessor *processor_pointer) : content(processor_pointer)
+LfpLatencyProcessorVisualizer::LfpLatencyProcessorVisualizer(LfpLatencyProcessor *processor_pointer)
+    : Visualizer(processor_pointer), content(processor_pointer)
 {
     // m_contentLookAndFeel = new LOOKANDFEELCLASSNAME();
     // content.setLookAndFeel (m_contentLookAndFeel);
@@ -57,7 +58,7 @@ void LfpLatencyProcessorVisualizer::refreshState()
 {
 }
 
-void LfpLatencyProcessorVisualizer::update()
+void LfpLatencyProcessorVisualizer::updateSettings()
 {
 
     // Get number of availiable channels and update label
@@ -160,7 +161,13 @@ void LfpLatencyProcessorVisualizer::timerCallback()
     updateSpectrogram();
     content.spikeTracker->updateContent();
     std::ostringstream ss_ms_latency;
-    ss_ms_latency << std::fixed << std::setprecision(2) << (content.getSearchBoxSampleLocation() * 1000) / CoreServices::getGlobalSampleRate();
+    float sampleRate = 30000.0f;
+    auto streams = processor->getDataStreams();
+    if (!streams.isEmpty())
+    {
+        sampleRate = streams[0]->getSampleRate();
+    }
+    ss_ms_latency << std::fixed << std::setprecision(2) << (content.getSearchBoxSampleLocation() * 1000) / sampleRate;
     content.rightMiddlePanel->setROISpikeLatencyText(ss_ms_latency.str());
     // content.rightMiddlePanel->setROISpikeMagnitudeText("NaN");
     int i = processor->getSelectedSpike();

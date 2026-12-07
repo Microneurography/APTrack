@@ -45,11 +45,13 @@ ppControllerVisualizer::ppControllerVisualizer(LfpLatencyProcessor *processor)
     lastFilePath = CoreServices::getDefaultUserSaveDirectory();
 
     // Populate GUI
-    addAndMakeVisible(getFileButton = new UtilityButton("F", Font("Small Text", 13, Font::plain)));
+    addAndMakeVisible(getFileButton = new UtilityButton("F"));
+    getFileButton->setFont(FontOptions(13.0f));
     getFileButton->setButtonText("F:");
     getFileButton->addListener(this);
 
-    addAndMakeVisible(startStopButton = new UtilityButton(">", Font("Small Text", 13, Font::plain)));
+    addAndMakeVisible(startStopButton = new UtilityButton(">"));
+    startStopButton->setFont(FontOptions(13.0f));
     // startStopButton->setButtonText(">");
     startStopButton->addListener(this);
     startStopButton->setEnabled(false);

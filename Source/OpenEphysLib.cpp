@@ -60,14 +60,14 @@ extern "C" EXPORT int getPluginInfo(int index, Plugin::PluginInfo *info)
     // one case per plugin. This example is for a processor which connects directly to the signal chain
     case 0:
         // Type of plugin. See "Source/Processors/PluginManager/OpenEphysPlugin.h" for complete info about the different type structures
-        info->type = Plugin::PROCESSOR;
+        info->type = Plugin::Type::PROCESSOR;
 
         // For processor
         info->processor.name = "APTrack"; // Processor name shown in the GUI
 
         // Type of processor. Can be FilterProcessor, SourceProcessor, SinkProcessor or UtilityProcessor. Specifies where on the processor list will appear
         // info->processor.type = info->processor.type = Plugin::SinkProcessor;;
-        info->processor.type = Plugin::Processor::SINK;
+        info->processor.type = Processor::Type::SINK;
 
         // Class factory pointer. Replace "ExampleProcessor" with the name of your class.
 

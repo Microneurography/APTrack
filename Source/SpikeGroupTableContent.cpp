@@ -42,7 +42,7 @@ void SpikeGroupTableContent::paintCell(Graphics &g, int rowNumber, int columnId,
 {
 
     g.setColour(Colours::black); // [5]
-    Font font = 12.0f;
+    Font font(FontOptions(12.0f));
     g.setFont(font);
 
     if (columnId == Columns::spike_id_info)
