@@ -25,126 +25,531 @@
 */
 
 #include "LfpLatencySpectrogramControlPanel.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace
+{
+bool parseFiniteFloat(const String &rawText, float &outValue)
+{
+    String cleaned = rawText.trim();
+    const int uvIdx = cleaned.indexOfIgnoreCase("uv");
+    if (uvIdx >= 0)
+    {
+        cleaned = cleaned.substring(0, uvIdx).trim();
+    }
+
+    if (cleaned.isEmpty())
+    {
+        return false;
+    }
+
+    const char *cStr = cleaned.toRawUTF8();
+    char *endPtr = nullptr;
+    const float parsed = std::strtof(cStr, &endPtr);
+    if (endPtr == cStr || *endPtr != '\0' || !std::isfinite(parsed))
+    {
+        return false;
+    }
+
+    outValue = parsed;
+    return true;
+}
+
+int presetIdFromRangeMax(double maxRangeUv)
+{
+    if (std::abs(maxRangeUv - 10.0) < 1.0e-3)
+        return 1;
+    if (std::abs(maxRangeUv - 100.0) < 1.0e-3)
+        return 2;
+    if (std::abs(maxRangeUv - 500.0) < 1.0e-3)
+        return 3;
+    if (std::abs(maxRangeUv - 1000.0) < 1.0e-3)
+        return 4;
+    return 0;
+}
+
+double rangeMaxFromPresetId(int presetId)
+{
+    switch (presetId)
+    {
+        case 1: return 10.0;
+        case 2: return 100.0;
+        case 3: return 500.0;
+        case 4: return 1000.0;
+        default: return 0.0;
+    }
+}
+
+void configureTimeSlider(Slider &slider,
+                         Label &label,
+                         const String &sliderName,
+                         const String &labelText,
+                         const String &tooltipText,
+                         Slider::Listener *listener)
+{
+    slider.setSliderStyle(Slider::LinearHorizontal);
+    slider.setTextBoxStyle(Slider::TextBoxRight, false, 70, 20);
+    slider.setTextValueSuffix(" ms");
+    slider.setNumDecimalPlacesToDisplay(2);
+    slider.setName(sliderName);
+    slider.setTooltip(tooltipText);
+    slider.setColour(Slider::backgroundColourId, juce::Colour(0xff262930));
+    slider.setColour(Slider::trackColourId, juce::Colour(0xff5b9bd5));
+    slider.setColour(Slider::thumbColourId, juce::Colour(0xffe8ecf2));
+    slider.setColour(Slider::textBoxTextColourId, juce::Colour(0xffe8ecf2));
+    slider.setColour(Slider::textBoxBackgroundColourId, juce::Colour(0xff262930));
+    slider.setColour(Slider::textBoxOutlineColourId, juce::Colour(0xff4a4f59));
+    slider.setColour(Slider::textBoxHighlightColourId, juce::Colour(0xff3d6fa5));
+    slider.addListener(listener);
+
+    label.setText(labelText, juce::dontSendNotification);
+    label.setFont(juce::Font(juce::FontOptions(11.0f)));
+    label.setColour(Label::textColourId, juce::Colours::white);
+    label.setJustificationType(juce::Justification::centredLeft);
+}
+
+void configureThresholdEdit(TextEditor &edit,
+                            Label &header,
+                            const String &headerText,
+                            juce::Colour headerColour,
+                            const String &tooltipText,
+                            TextEditor::Listener *listener)
+{
+    header.setText(headerText, juce::dontSendNotification);
+    header.setFont(juce::Font(juce::FontOptions(10.5f)));
+    header.setColour(Label::textColourId, headerColour);
+    header.setJustificationType(juce::Justification::centred);
+
+    edit.setMultiLine(false);
+    edit.setReturnKeyStartsNewLine(false);
+    edit.setSelectAllWhenFocused(true);
+    edit.setFont(juce::Font(juce::FontOptions(11.0f)));
+    edit.setJustification(juce::Justification::centred);
+    edit.setColour(TextEditor::backgroundColourId, juce::Colour(0xff262930));
+    edit.setColour(TextEditor::textColourId, juce::Colour(0xffe8ecf2));
+    edit.setColour(TextEditor::outlineColourId, juce::Colour(0xff4a4f59));
+    edit.setColour(TextEditor::focusedOutlineColourId, juce::Colour(0xff6b8fc9));
+    edit.setColour(TextEditor::highlightColourId, juce::Colour(0xff3d6fa5));
+    edit.setTooltip(tooltipText);
+    edit.addListener(listener);
+}
+} // namespace
 
 LfpLatencySpectrogramControlPanel::LfpLatencySpectrogramControlPanel(LfpLatencyProcessorVisualizerContentComponent *content)
 {
-    outline = std::make_unique<GroupComponent>("Color control");
+    cachedStartingSample = (content != nullptr)
+        ? std::clamp(content->getStartingSample(), 0, getMaxStartingSample())
+        : 0;
+    cachedSubsamplesPerWindow = (content != nullptr)
+        ? std::clamp(content->getSubsamplesPerWindow(), 1, getMaxSubsamplesPerWindow())
+        : 60;
+    cachedSearchBoxWidth = 3;
+
+    startingSampleLabel = std::make_unique<Label>("StartLatencyLabel");
+    startingSampleSlider = std::make_unique<Slider>();
+    configureTimeSlider(*startingSampleSlider,
+                        *startingSampleLabel,
+                        "Start Latency",
+                        "Start Latency",
+                        "Start latency offset from stimulus trigger (ms)",
+                        this);
+
+    subsamplesPerWindowLabel = std::make_unique<Label>("WindowSpanLabel");
+    subsamplesPerWindowSlider = std::make_unique<Slider>();
+    configureTimeSlider(*subsamplesPerWindowSlider,
+                        *subsamplesPerWindowLabel,
+                        "Window Span",
+                        "Window Span",
+                        "Total spectrogram vertical time span (ms)",
+                        this);
+
+    searchBoxWidthLabel = std::make_unique<Label>("SearchWindowLabel");
+    searchBoxWidthSlider = std::make_unique<Slider>();
+    configureTimeSlider(*searchBoxWidthSlider,
+                        *searchBoxWidthLabel,
+                        "Search Window",
+                        "Search Window",
+                        "Search window half-width around target latency (ms)",
+                        this);
+
+    updateTimeSliderRanges(juce::dontSendNotification);
 
     imageThreshold = std::make_unique<LfpLatencyLabelHorizontalSlider>("Image Threshold");
-    if (content->getExtendedColorScale())
+    if (content != nullptr && content->getExtendedColorScale())
     {
-        imageThreshold->setSliderRange(0, 10, 0);
+        imageThreshold->setSliderRange(0.0, 10.0, 0.0);
     }
     else
     {
-        imageThreshold->setSliderRange(0, 100, 0);
+        imageThreshold->setSliderRange(0.0, 100.0, 0.0);
     }
-    imageThreshold->addSliderListener(content);
-    imageThreshold->setSliderMaxValue(content->getHighImageThreshold(), juce::dontSendNotification);
-    imageThreshold->setSliderValue(content->getDetectionThreshold(), juce::dontSendNotification);
-    imageThreshold->setSliderMinValue(content->getLowImageThreshold(), juce::dontSendNotification);
 
-    highImageThreshold = std::make_unique<LfpLatencyLabelTextEditor>("High Image Threshold");
-    highImageThreshold->setTextEditorText(String(imageThreshold->getSliderMaximum()) + " uV");
-    detectionThreshold = std::make_unique<LfpLatencyLabelTextEditor>("Detection Threshold");
-    detectionThreshold->setTextEditorText(String(imageThreshold->getSliderValue()) + " uV");
-    lowImageThreshold = std::make_unique<LfpLatencyLabelTextEditor>("Low Image Threshold");
-    lowImageThreshold->setTextEditorText(String(imageThreshold->getSliderMinimum()) + " uV");
+    if (content != nullptr)
+    {
+        imageThreshold->addSliderListener(content);
+        imageThreshold->setSliderMaxValue(content->getHighImageThreshold(), juce::dontSendNotification);
+        imageThreshold->setSliderValue(content->getDetectionThreshold(), juce::dontSendNotification);
+        imageThreshold->setSliderMinValue(content->getLowImageThreshold(), juce::dontSendNotification);
+    }
+    imageThreshold->addSliderListener(this);
+    if (auto *thresholdSlider = dynamic_cast<Slider *>(imageThreshold->getChildComponent(1)))
+    {
+        thresholdSlider->setTooltip("Adjust low, detection, and high spectrogram thresholds (uV)");
+    }
 
-    subsamplesPerWindowSlider = std::make_unique<LfpLatencyLabelSlider>("Subsamples Per Window");
-    int maxSubsample = std::round(DATA_CACHE_SIZE_SAMPLES / SPECTROGRAM_HEIGHT);
-    subsamplesPerWindowSlider->setSliderRange(1, maxSubsample, 1);
-    subsamplesPerWindowSlider->addSliderListener(content);
-    subsamplesPerWindowSlider->setSliderValue(content->getSubsamplesPerWindow(), juce::dontSendNotification);
+    lowHeaderLabel = std::make_unique<Label>("LowHeader");
+    detHeaderLabel = std::make_unique<Label>("DetHeader");
+    highHeaderLabel = std::make_unique<Label>("HighHeader");
+    rangeHeaderLabel = std::make_unique<Label>("RangeHeader");
 
-    startingSampleSlider = std::make_unique<LfpLatencyLabelSlider>("Starting Sample");
-    startingSampleSlider->setSliderRange(0, 30000, 1);
-    startingSampleSlider->addSliderListener(content);
-    startingSampleSlider->setSliderValue(content->getStartingSample(), juce::dontSendNotification);
+    lowEdit = std::make_unique<TextEditor>("LowThresholdEdit");
+    detEdit = std::make_unique<TextEditor>("DetectionThresholdEdit");
+    highEdit = std::make_unique<TextEditor>("HighThresholdEdit");
 
-    conductionDistanceSlider = std::make_unique<LfpLatencyLabelSlider>("Conduction Distance");
-    conductionDistanceSlider->setSliderRange(0, 2000, 1);
-    conductionDistanceSlider->addSliderListener(content);
+    configureThresholdEdit(*lowEdit,
+                           *lowHeaderLabel,
+                           "Low uV",
+                           juce::Colours::lightgrey,
+                           "Low spectrogram display threshold in microvolts (uV)",
+                           this);
+    configureThresholdEdit(*detEdit,
+                           *detHeaderLabel,
+                           "Det uV",
+                           juce::Colour(0xff81c784),
+                           "Spike detection threshold in microvolts (uV)",
+                           this);
+    configureThresholdEdit(*highEdit,
+                           *highHeaderLabel,
+                           "High uV",
+                           juce::Colour(0xffff8a80),
+                           "High spectrogram display threshold in microvolts (uV)",
+                           this);
 
-    searchBoxWidthSlider = std::make_unique<LfpLatencyLabelSliderNoTextBox>("Search Box Width");
-    searchBoxWidthSlider->setSliderRange(1, 1000, 10);
-    searchBoxWidthSlider->addSliderListener(content);
-    searchBoxWidthSlider->setSliderValue(3, juce::dontSendNotification);
+    rangeHeaderLabel->setText("Range", juce::dontSendNotification);
+    rangeHeaderLabel->setFont(juce::Font(juce::FontOptions(10.5f)));
+    rangeHeaderLabel->setColour(Label::textColourId, juce::Colours::lightgrey);
+    rangeHeaderLabel->setJustificationType(juce::Justification::centred);
 
-    addAndMakeVisible(outline.get());
-    addAndMakeVisible(imageThreshold.get());
-    addAndMakeVisible(highImageThreshold.get());
-    addAndMakeVisible(detectionThreshold.get());
-    addAndMakeVisible(lowImageThreshold.get());
-    addAndMakeVisible(subsamplesPerWindowSlider.get());
+    rangeComboBox = std::make_unique<ComboBox>("RangePresetComboBox");
+    rangeComboBox->addItem("0-10 uV", 1);
+    rangeComboBox->addItem("0-100 uV", 2);
+    rangeComboBox->addItem("0-500 uV", 3);
+    rangeComboBox->addItem("0-1000 uV", 4);
+    rangeComboBox->setJustificationType(Justification::centredLeft);
+    rangeComboBox->setColour(ComboBox::backgroundColourId, juce::Colour(0xff262930));
+    rangeComboBox->setColour(ComboBox::textColourId, juce::Colour(0xffe8ecf2));
+    rangeComboBox->setColour(ComboBox::outlineColourId, juce::Colour(0xff4a4f59));
+    rangeComboBox->setColour(ComboBox::arrowColourId, juce::Colour(0xffc8cdd6));
+    rangeComboBox->setTooltip("Select voltage scale range preset for thresholds (uV)");
+    rangeComboBox->addListener(this);
+
+    syncRangeComboBoxFromSlider();
+    syncThresholdEditsFromSlider(true);
+
+    addAndMakeVisible(startingSampleLabel.get());
     addAndMakeVisible(startingSampleSlider.get());
+    addAndMakeVisible(subsamplesPerWindowLabel.get());
+    addAndMakeVisible(subsamplesPerWindowSlider.get());
+    addAndMakeVisible(searchBoxWidthLabel.get());
     addAndMakeVisible(searchBoxWidthSlider.get());
+
+    addAndMakeVisible(lowHeaderLabel.get());
+    addAndMakeVisible(detHeaderLabel.get());
+    addAndMakeVisible(highHeaderLabel.get());
+    addAndMakeVisible(rangeHeaderLabel.get());
+    addAndMakeVisible(lowEdit.get());
+    addAndMakeVisible(detEdit.get());
+    addAndMakeVisible(highEdit.get());
+    addAndMakeVisible(rangeComboBox.get());
+    addAndMakeVisible(imageThreshold.get());
+}
+
+LfpLatencySpectrogramControlPanel::~LfpLatencySpectrogramControlPanel()
+{
+    if (startingSampleSlider != nullptr)
+        startingSampleSlider->removeListener(this);
+    if (subsamplesPerWindowSlider != nullptr)
+        subsamplesPerWindowSlider->removeListener(this);
+    if (searchBoxWidthSlider != nullptr)
+        searchBoxWidthSlider->removeListener(this);
+    if (lowEdit != nullptr)
+        lowEdit->removeListener(this);
+    if (detEdit != nullptr)
+        detEdit->removeListener(this);
+    if (highEdit != nullptr)
+        highEdit->removeListener(this);
+    if (rangeComboBox != nullptr)
+        rangeComboBox->removeListener(this);
+}
+
+void LfpLatencySpectrogramControlPanel::paint(Graphics &g)
+{
+    const auto drawCard = [&g](const Rectangle<int> &cardBounds)
+    {
+        if (cardBounds.isEmpty())
+            return;
+        const auto fBounds = cardBounds.toFloat().reduced(0.5f);
+        g.setColour(juce::Colour(0xff343840));
+        g.fillRoundedRectangle(fBounds, 4.0f);
+        g.setColour(juce::Colour(0xff4a4f59));
+        g.drawRoundedRectangle(fBounds, 4.0f, 1.0f);
+    };
+
+    drawCard(leftCardBounds);
+    drawCard(rightCardBounds);
 }
 
 void LfpLatencySpectrogramControlPanel::resized()
 {
-    auto area = getLocalBounds();
-    outline->setBounds(area);
+    auto bounds = getLocalBounds().reduced(3, 3);
+    const int cardGap = 6;
+    const int rightCardWidth = std::max(182, static_cast<int>(std::round(bounds.getWidth() * 0.44)));
+    const int leftCardWidth = std::max(120, bounds.getWidth() - rightCardWidth - cardGap);
 
-    // Remove outline's border width
-    auto borderWidth = 20;
-    area.removeFromTop(borderWidth);
-    area.removeFromBottom(borderWidth);
-    area.removeFromLeft(borderWidth);
-    area.removeFromRight(borderWidth);
+    leftCardBounds = bounds.withWidth(leftCardWidth);
+    rightCardBounds = bounds.withTrimmedLeft(leftCardWidth + cardGap);
 
-    auto sliderWidth = getWidth() / 3;
-    imageThreshold->setBounds(area.removeFromRight(sliderWidth));
+    // Left card: 3 sample-rate-aware millisecond sliders
+    auto leftInner = leftCardBounds.reduced(6, 4);
+    const int rowGap = 2;
+    const int rowHeight = std::max(18, (leftInner.getHeight() - 2 * rowGap) / 3);
+    const int labelWidth = std::clamp(static_cast<int>(std::round(leftInner.getWidth() * 0.38)), 78, 104);
 
-    auto sliderItemHeight = area.getWidth() / 3;
-    subsamplesPerWindowSlider->setBounds(area.removeFromLeft(sliderItemHeight));
-    startingSampleSlider->setBounds(area.removeFromLeft(sliderItemHeight));
-    searchBoxWidthSlider->setBounds(area.removeFromLeft(sliderItemHeight));
+    auto layoutSliderRow = [&](Rectangle<int> rowBounds, Label &lbl, Slider &slider)
+    {
+        lbl.setBounds(rowBounds.removeFromLeft(labelWidth));
+        rowBounds.removeFromLeft(4);
+        slider.setBounds(rowBounds);
+    };
+
+    auto row1 = leftInner.removeFromTop(rowHeight);
+    leftInner.removeFromTop(rowGap);
+    auto row2 = leftInner.removeFromTop(rowHeight);
+    leftInner.removeFromTop(rowGap);
+    auto row3 = leftInner;
+
+    layoutSliderRow(row1, *startingSampleLabel, *startingSampleSlider);
+    layoutSliderRow(row2, *subsamplesPerWindowLabel, *subsamplesPerWindowSlider);
+    layoutSliderRow(row3, *searchBoxWidthLabel, *searchBoxWidthSlider);
+
+    // Right card: top row (Low/Det/High uV edits + Range ComboBox), bottom (3-thumb slider)
+    auto rightInner = rightCardBounds.reduced(6, 4);
+    const int headerHeight = 12;
+    const int controlHeight = 22;
+    auto headerRow = rightInner.removeFromTop(headerHeight);
+    auto controlRow = rightInner.removeFromTop(controlHeight);
+    rightInner.removeFromTop(3);
+    imageThreshold->setBounds(rightInner);
+
+    const int colGap = 4;
+    const int rangeWidth = std::clamp(static_cast<int>(std::round(controlRow.getWidth() * 0.42)), 74, 98);
+    const int editsTotalWidth = std::max(60, controlRow.getWidth() - rangeWidth - 3 * colGap);
+    const int editWidth = std::max(20, editsTotalWidth / 3);
+
+    lowHeaderLabel->setBounds(headerRow.removeFromLeft(editWidth));
+    headerRow.removeFromLeft(colGap);
+    detHeaderLabel->setBounds(headerRow.removeFromLeft(editWidth));
+    headerRow.removeFromLeft(colGap);
+    highHeaderLabel->setBounds(headerRow.removeFromLeft(editWidth));
+    headerRow.removeFromLeft(colGap);
+    rangeHeaderLabel->setBounds(headerRow);
+
+    lowEdit->setBounds(controlRow.removeFromLeft(editWidth));
+    controlRow.removeFromLeft(colGap);
+    detEdit->setBounds(controlRow.removeFromLeft(editWidth));
+    controlRow.removeFromLeft(colGap);
+    highEdit->setBounds(controlRow.removeFromLeft(editWidth));
+    controlRow.removeFromLeft(colGap);
+    rangeComboBox->setBounds(controlRow);
+}
+
+void LfpLatencySpectrogramControlPanel::sliderValueChanged(Slider *sliderThatWasMoved)
+{
+    if (sliderThatWasMoved == startingSampleSlider.get())
+    {
+        cachedStartingSample = msToStartingSample(startingSampleSlider->getValue());
+        if (onStartingSampleChanged)
+            onStartingSampleChanged(cachedStartingSample);
+        if (!suppressInteractionFinished && activeDragSlider != startingSampleSlider.get())
+        {
+            if (onInteractionFinished)
+                onInteractionFinished();
+        }
+    }
+    else if (sliderThatWasMoved == subsamplesPerWindowSlider.get())
+    {
+        cachedSubsamplesPerWindow = msToSubsamples(subsamplesPerWindowSlider->getValue());
+        if (onSubsamplesPerWindowChanged)
+            onSubsamplesPerWindowChanged(cachedSubsamplesPerWindow);
+        if (!suppressInteractionFinished && activeDragSlider != subsamplesPerWindowSlider.get())
+        {
+            if (onInteractionFinished)
+                onInteractionFinished();
+        }
+    }
+    else if (sliderThatWasMoved == searchBoxWidthSlider.get())
+    {
+        cachedSearchBoxWidth = msToSearchBoxWidth(searchBoxWidthSlider->getValue());
+        if (onSearchBoxWidthChanged)
+            onSearchBoxWidthChanged(cachedSearchBoxWidth);
+        if (!suppressInteractionFinished && activeDragSlider != searchBoxWidthSlider.get())
+        {
+            if (onInteractionFinished)
+                onInteractionFinished();
+        }
+    }
+    else if (imageThreshold != nullptr && sliderThatWasMoved == imageThreshold->getChildComponent(1))
+    {
+        syncThresholdEditsFromSlider(false);
+    }
+}
+
+void LfpLatencySpectrogramControlPanel::sliderDragStarted(Slider *slider)
+{
+    activeDragSlider = slider;
+}
+
+void LfpLatencySpectrogramControlPanel::sliderDragEnded(Slider *slider)
+{
+    if (activeDragSlider == slider)
+        activeDragSlider = nullptr;
+
+    if (onInteractionFinished)
+        onInteractionFinished();
+}
+
+void LfpLatencySpectrogramControlPanel::textEditorTextChanged(TextEditor &editor)
+{
+    if (!isUpdatingThresholdEdits)
+        dirtyThresholdEditor = &editor;
+}
+
+void LfpLatencySpectrogramControlPanel::textEditorReturnKeyPressed(TextEditor &editor)
+{
+    dirtyThresholdEditor = nullptr;
+    commitThresholdEdit(editor);
+    editor.giveAwayKeyboardFocus();
+}
+
+void LfpLatencySpectrogramControlPanel::textEditorEscapeKeyPressed(TextEditor &editor)
+{
+    dirtyThresholdEditor = nullptr;
+    syncThresholdEditsFromSlider(true);
+    editor.giveAwayKeyboardFocus();
+}
+
+void LfpLatencySpectrogramControlPanel::textEditorFocusLost(TextEditor &editor)
+{
+    if (dirtyThresholdEditor == &editor)
+    {
+        dirtyThresholdEditor = nullptr;
+        commitThresholdEdit(editor);
+    }
+}
+
+void LfpLatencySpectrogramControlPanel::comboBoxChanged(ComboBox *comboBoxThatHasChanged)
+{
+    if (comboBoxThatHasChanged != rangeComboBox.get())
+        return;
+
+    const double maxRangeUv = rangeMaxFromPresetId(rangeComboBox->getSelectedId());
+    if (maxRangeUv <= 0.0)
+        return;
+
+    imageThreshold->setSliderRange(0.0, maxRangeUv, 0.0);
+    syncThresholdEditsFromSlider(true);
+
+    if (onScalePresetChanged)
+        onScalePresetChanged(maxRangeUv);
+    if (onInteractionFinished)
+        onInteractionFinished();
+}
+
+void LfpLatencySpectrogramControlPanel::setSampleRate(double newSampleRateHz)
+{
+    sampleRateHz = (std::isfinite(newSampleRateHz) && newSampleRateHz > 0.0) ? newSampleRateHz : 30000.0;
+    updateTimeSliderRanges(juce::dontSendNotification);
 }
 
 void LfpLatencySpectrogramControlPanel::setImageThresholdRange(double newMinimum, double newMaximum, double newInterval)
 {
     imageThreshold->setSliderRange(newMinimum, newMaximum, newInterval);
+    syncRangeComboBoxFromSlider();
+    syncThresholdEditsFromSlider(false);
+}
+
+void LfpLatencySpectrogramControlPanel::setSelectedScalePreset(double maxRangeUv, juce::NotificationType notification)
+{
+    const int presetId = presetIdFromRangeMax(maxRangeUv);
+    if (maxRangeUv > 0.0)
+    {
+        imageThreshold->setSliderRange(0.0, maxRangeUv, 0.0);
+        syncThresholdEditsFromSlider(false);
+    }
+    rangeComboBox->setSelectedId(presetId, juce::dontSendNotification);
+
+    if (notification != juce::dontSendNotification && maxRangeUv > 0.0)
+    {
+        if (onScalePresetChanged)
+            onScalePresetChanged(maxRangeUv);
+        if (onInteractionFinished)
+            onInteractionFinished();
+    }
 }
 
 void LfpLatencySpectrogramControlPanel::setHighImageThresholdText(const String &newText)
 {
-    highImageThreshold->setTextEditorText(newText);
+    if (isUpdatingThresholdEdits || highEdit == nullptr || highEdit->hasKeyboardFocus(true))
+        return;
+    const juce::ScopedValueSetter<bool> guard(isUpdatingThresholdEdits, true);
+    highEdit->setText(stripUvSuffix(newText), juce::dontSendNotification);
 }
 
 void LfpLatencySpectrogramControlPanel::setDetectionThresholdText(const String &newText)
 {
-    detectionThreshold->setTextEditorText(newText);
+    if (isUpdatingThresholdEdits || detEdit == nullptr || detEdit->hasKeyboardFocus(true))
+        return;
+    const juce::ScopedValueSetter<bool> guard(isUpdatingThresholdEdits, true);
+    detEdit->setText(stripUvSuffix(newText), juce::dontSendNotification);
 }
 
 void LfpLatencySpectrogramControlPanel::setLowImageThresholdText(const String &newText)
 {
-    lowImageThreshold->setTextEditorText(newText);
+    if (isUpdatingThresholdEdits || lowEdit == nullptr || lowEdit->hasKeyboardFocus(true))
+        return;
+    const juce::ScopedValueSetter<bool> guard(isUpdatingThresholdEdits, true);
+    lowEdit->setText(stripUvSuffix(newText), juce::dontSendNotification);
 }
 
 void LfpLatencySpectrogramControlPanel::setStartingSampleValue(double newValue, juce::NotificationType notification)
 {
-    startingSampleSlider->setSliderValue(newValue, notification);
+    cachedStartingSample = std::clamp(static_cast<int>(std::llround(newValue)), 0, getMaxStartingSample());
+    const juce::ScopedValueSetter<bool> guard(suppressInteractionFinished, true);
+    startingSampleSlider->setValue(startingSampleToMs(cachedStartingSample), notification);
 }
 
 void LfpLatencySpectrogramControlPanel::setSubsamplesPerWindowValue(double newValue, juce::NotificationType notification)
 {
-    subsamplesPerWindowSlider->setSliderValue(newValue, notification);
+    cachedSubsamplesPerWindow = std::clamp(static_cast<int>(std::llround(newValue)), 1, getMaxSubsamplesPerWindow());
+    const juce::ScopedValueSetter<bool> guard(suppressInteractionFinished, true);
+    subsamplesPerWindowSlider->setValue(subsamplesToMs(cachedSubsamplesPerWindow), notification);
 }
 
 double LfpLatencySpectrogramControlPanel::getSubsamplesPerWindowValue() const
 {
-    return subsamplesPerWindowSlider->getSliderValue();
+    return static_cast<double>(cachedSubsamplesPerWindow);
 }
 
 double LfpLatencySpectrogramControlPanel::getSubsamplesPerWindowMaximum() const
 {
-    return subsamplesPerWindowSlider->getSliderMaximum();
+    return static_cast<double>(getMaxSubsamplesPerWindow());
 }
 
 double LfpLatencySpectrogramControlPanel::getSubsamplesPerWindowMinimum() const
 {
-    return subsamplesPerWindowSlider->getSliderMinimum();
+    return 1.0;
 }
 
 void LfpLatencySpectrogramControlPanel::changeSubsamplesPerWindowValue(double deltaValue)
@@ -154,17 +559,17 @@ void LfpLatencySpectrogramControlPanel::changeSubsamplesPerWindowValue(double de
 
 double LfpLatencySpectrogramControlPanel::getStartingSampleValue() const
 {
-    return startingSampleSlider->getSliderValue();
+    return static_cast<double>(cachedStartingSample);
 }
 
 double LfpLatencySpectrogramControlPanel::getStartingSampleMaximum() const
 {
-    return startingSampleSlider->getSliderMaximum();
+    return static_cast<double>(getMaxStartingSample());
 }
 
 double LfpLatencySpectrogramControlPanel::getStartingSampleMinimum() const
 {
-    return startingSampleSlider->getSliderMinimum();
+    return 0.0;
 }
 
 void LfpLatencySpectrogramControlPanel::changeStartingSampleValue(double deltaValue)
@@ -188,11 +593,13 @@ void LfpLatencySpectrogramControlPanel::setDetectionThresholdValue(double newVal
         imageThreshold->setSliderMinValue(newValue, notification);
     }
     imageThreshold->setSliderValue(newValue, notification);
+    syncThresholdEditsFromSlider(false);
 }
 
 void LfpLatencySpectrogramControlPanel::setImageThresholdMaxValue(double newValue, juce::NotificationType notification)
 {
     imageThreshold->setSliderMaxValue(newValue, notification);
+    syncThresholdEditsFromSlider(false);
 }
 
 void LfpLatencySpectrogramControlPanel::changeImageThresholdMaxValue(double deltaValue)
@@ -208,6 +615,7 @@ double LfpLatencySpectrogramControlPanel::getImageThresholdMinValue() const
 void LfpLatencySpectrogramControlPanel::setImageThresholdMinValue(double newValue, juce::NotificationType notification)
 {
     imageThreshold->setSliderMinValue(newValue, notification);
+    syncThresholdEditsFromSlider(false);
 }
 
 void LfpLatencySpectrogramControlPanel::changeImageThresholdMinValue(double deltaValue)
@@ -227,5 +635,167 @@ double LfpLatencySpectrogramControlPanel::getImageThresholdMinimum() const
 
 void LfpLatencySpectrogramControlPanel::setSearchBoxWidthValue(double newValue, juce::NotificationType notification)
 {
-    searchBoxWidthSlider->setSliderValue(newValue, notification);
+    cachedSearchBoxWidth = std::clamp(static_cast<int>(std::llround(newValue)),
+                                      kMinSearchBoxWidthSamples,
+                                      kMaxSearchBoxWidthSamples);
+    const juce::ScopedValueSetter<bool> guard(suppressInteractionFinished, true);
+    searchBoxWidthSlider->setValue(searchBoxWidthToMs(cachedSearchBoxWidth), notification);
+}
+
+int LfpLatencySpectrogramControlPanel::getMaxStartingSample()
+{
+    return std::max(0, DATA_CACHE_SIZE_SAMPLES - 1);
+}
+
+int LfpLatencySpectrogramControlPanel::getMaxSubsamplesPerWindow()
+{
+    return std::max(1, static_cast<int>(std::round(DATA_CACHE_SIZE_SAMPLES / SPECTROGRAM_HEIGHT)));
+}
+
+double LfpLatencySpectrogramControlPanel::startingSampleToMs(int samples) const
+{
+    return static_cast<double>(samples) * 1000.0 / sampleRateHz;
+}
+
+int LfpLatencySpectrogramControlPanel::msToStartingSample(double ms) const
+{
+    const int samples = static_cast<int>(std::llround(ms * sampleRateHz / 1000.0));
+    return std::clamp(samples, 0, getMaxStartingSample());
+}
+
+double LfpLatencySpectrogramControlPanel::subsamplesToMs(int spw) const
+{
+    return static_cast<double>(spw) * static_cast<double>(SPECTROGRAM_HEIGHT) * 1000.0 / sampleRateHz;
+}
+
+int LfpLatencySpectrogramControlPanel::msToSubsamples(double ms) const
+{
+    const int spw = static_cast<int>(std::llround(ms * sampleRateHz / (1000.0 * static_cast<double>(SPECTROGRAM_HEIGHT))));
+    return std::clamp(spw, 1, getMaxSubsamplesPerWindow());
+}
+
+double LfpLatencySpectrogramControlPanel::searchBoxWidthToMs(int halfSamples) const
+{
+    return static_cast<double>(halfSamples) * 1000.0 / sampleRateHz;
+}
+
+int LfpLatencySpectrogramControlPanel::msToSearchBoxWidth(double ms) const
+{
+    const int halfSamples = static_cast<int>(std::llround(ms * sampleRateHz / 1000.0));
+    return std::clamp(halfSamples, kMinSearchBoxWidthSamples, kMaxSearchBoxWidthSamples);
+}
+
+void LfpLatencySpectrogramControlPanel::updateTimeSliderRanges(juce::NotificationType notification)
+{
+    const juce::ScopedValueSetter<bool> guard(suppressInteractionFinished, true);
+
+    startingSampleSlider->setRange(0.0, startingSampleToMs(getMaxStartingSample()), 0.0);
+    startingSampleSlider->setValue(startingSampleToMs(cachedStartingSample), notification);
+
+    subsamplesPerWindowSlider->setRange(subsamplesToMs(1),
+                                        subsamplesToMs(getMaxSubsamplesPerWindow()),
+                                        0.0);
+    subsamplesPerWindowSlider->setValue(subsamplesToMs(cachedSubsamplesPerWindow), notification);
+
+    searchBoxWidthSlider->setRange(searchBoxWidthToMs(kMinSearchBoxWidthSamples),
+                                   searchBoxWidthToMs(kMaxSearchBoxWidthSamples),
+                                   0.0);
+    searchBoxWidthSlider->setValue(searchBoxWidthToMs(cachedSearchBoxWidth), notification);
+}
+
+void LfpLatencySpectrogramControlPanel::syncThresholdEditsFromSlider(bool forceUpdate)
+{
+    if (isUpdatingThresholdEdits || imageThreshold == nullptr)
+        return;
+
+    const juce::ScopedValueSetter<bool> guard(isUpdatingThresholdEdits, true);
+
+    if (lowEdit != nullptr && (forceUpdate || !lowEdit->hasKeyboardFocus(true)))
+        lowEdit->setText(String(imageThreshold->getSliderMinValue(), 1), juce::dontSendNotification);
+    if (detEdit != nullptr && (forceUpdate || !detEdit->hasKeyboardFocus(true)))
+        detEdit->setText(String(imageThreshold->getSliderValue(), 1), juce::dontSendNotification);
+    if (highEdit != nullptr && (forceUpdate || !highEdit->hasKeyboardFocus(true)))
+        highEdit->setText(String(imageThreshold->getSliderMaxValue(), 1), juce::dontSendNotification);
+}
+
+void LfpLatencySpectrogramControlPanel::syncRangeComboBoxFromSlider()
+{
+    if (rangeComboBox == nullptr || imageThreshold == nullptr)
+        return;
+
+    const double minRange = imageThreshold->getSliderMinimum();
+    const double maxRange = imageThreshold->getSliderMaximum();
+    const int presetId = (std::abs(minRange) < 1.0e-6) ? presetIdFromRangeMax(maxRange) : 0;
+    rangeComboBox->setSelectedId(presetId, juce::dontSendNotification);
+}
+
+void LfpLatencySpectrogramControlPanel::commitThresholdEdit(TextEditor &editor)
+{
+    if (isUpdatingThresholdEdits || imageThreshold == nullptr)
+        return;
+
+    float parsed = 0.0f;
+    if (!parseFiniteFloat(editor.getText(), parsed))
+    {
+        syncThresholdEditsFromSlider(true);
+        return;
+    }
+
+    const float minRange = static_cast<float>(imageThreshold->getSliderMinimum());
+    const float maxRange = static_cast<float>(imageThreshold->getSliderMaximum());
+    const float clamped = std::clamp(parsed, minRange, maxRange);
+
+    float low = static_cast<float>(imageThreshold->getSliderMinValue());
+    float det = static_cast<float>(imageThreshold->getSliderValue());
+    float high = static_cast<float>(imageThreshold->getSliderMaxValue());
+
+    if (&editor == lowEdit.get())
+    {
+        low = clamped;
+        det = std::max(det, low);
+        high = std::max(high, det);
+    }
+    else if (&editor == detEdit.get())
+    {
+        det = clamped;
+        low = std::min(low, det);
+        high = std::max(high, det);
+    }
+    else if (&editor == highEdit.get())
+    {
+        high = clamped;
+        det = std::min(det, high);
+        low = std::min(low, det);
+    }
+
+    low = std::clamp(low, minRange, maxRange);
+    det = std::clamp(det, low, maxRange);
+    high = std::clamp(high, det, maxRange);
+
+    if (static_cast<double>(high) > imageThreshold->getSliderMaxValue())
+        imageThreshold->setSliderMaxValue(high, juce::dontSendNotification);
+    if (static_cast<double>(low) < imageThreshold->getSliderMinValue())
+        imageThreshold->setSliderMinValue(low, juce::dontSendNotification);
+    imageThreshold->setSliderValue(det, juce::dontSendNotification);
+    imageThreshold->setSliderMinValue(low, juce::dontSendNotification);
+    imageThreshold->setSliderMaxValue(high, juce::dontSendNotification);
+    imageThreshold->setSliderValue(det, juce::dontSendNotification);
+
+    syncThresholdEditsFromSlider(true);
+
+    if (onThresholdsEdited)
+        onThresholdsEdited(low, det, high);
+    if (onInteractionFinished)
+        onInteractionFinished();
+}
+
+String LfpLatencySpectrogramControlPanel::stripUvSuffix(const String &text)
+{
+    String cleaned = text.trim();
+    const int uvIdx = cleaned.indexOfIgnoreCase("uv");
+    if (uvIdx >= 0)
+    {
+        cleaned = cleaned.substring(0, uvIdx).trim();
+    }
+    return cleaned;
 }

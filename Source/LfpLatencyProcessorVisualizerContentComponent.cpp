@@ -23,8 +23,11 @@
 
 */
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
+#include "APTrackColours.h"
 #include <cmath>
 #include <exception>
+#include <iomanip>
+#include <sstream>
 
 // So we can make the setup box less dark.
 class APTrackLookAndFeel : public juce::LookAndFeel_V3
@@ -96,13 +99,13 @@ public:
 };
 
 //==============================================================================
-LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerContentComponent(LfpLatencyProcessor *processor)
-    : processor(processor),
+LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerContentComponent(LfpLatencyProcessor *processor_)
+    : processor(processor_),
       colorStyle(1),
       searchBoxLocation(150),
       subsamplesPerWindow(60),
       startingSample(0),
-      tcon(processor)
+      tcon(processor_)
 {
     apTrackLookAndFeel = std::make_unique<APTrackLookAndFeel>();
 
@@ -167,8 +170,8 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     tryParseFloat("stimulusVoltage", stimulusVoltage, stimulusVoltageMin, std::min(stimulusVoltageMax, kHighVoltageWarningThreshold));
     lastApprovedStimulusVoltage = stimulusVoltage;
 
-    tryParseFloat("highImageThreshold", highImageThreshold, 0.0f, 100.0f);
-    tryParseFloat("lowImageThreshold", lowImageThreshold, 0.0f, 100.0f);
+    tryParseFloat("highImageThreshold", highImageThreshold, 0.0f, 1000.0f);
+    tryParseFloat("lowImageThreshold", lowImageThreshold, 0.0f, 1000.0f);
     if (lowImageThreshold > highImageThreshold)
     {
         lowImageThreshold = highImageThreshold;
@@ -180,6 +183,7 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     tryParseInt("searchBoxWidth", searchBoxWidth, 1, 1000);
     tryParseInt("subsamplesPerWindow", subsamplesPerWindow, 1, maxSubsample);
     tryParseInt("startingSample", startingSample, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+    tryParseInt("colorStyle", colorStyle, static_cast<int>(kWhot), static_cast<int>(kInfernoThreshold));
 
     if (valuesMap.find("extendedColorScale") != valuesMap.end())
     {
@@ -210,19 +214,39 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     colorStyleComboBox->setEditableText(false);
     colorStyleComboBox->setJustificationType(Justification::centredLeft);
     colorStyleComboBox->setTextWhenNothingSelected(TRANS("WHOT"));
-    colorStyleComboBox->addItem("WHOT", 1);
-    colorStyleComboBox->addItem("BHOT", 2);
-    colorStyleComboBox->addItem("WHOT,PLAIN", 3);
-    colorStyleComboBox->addItem("BHOT,PLAIN", 4);
-    colorStyleComboBox->addItem("Lines", 5);
+    colorStyleComboBox->addItem("WHOT", kWhot);
+    colorStyleComboBox->addItem("BHOT", kBhot);
+    colorStyleComboBox->addItem("Gray (Dark)", kGrayDark);
+    colorStyleComboBox->addItem("Gray (Light)", kGrayLight);
+    colorStyleComboBox->addItem("Waterfall Lines", kLines);
+    colorStyleComboBox->addItem("Viridis", kViridis);
+    colorStyleComboBox->addItem("Inferno", kInferno);
+    colorStyleComboBox->addItem("Inferno + Thresh", kInfernoThreshold);
+    colorStyleComboBox->onChange = [this]()
+    {
+        const int id = colorStyleComboBox->getSelectedId();
+        if (id >= kWhot && id <= kInfernoThreshold)
+        {
+            colorStyle = id;
+            valuesMap["colorStyle"] = String(id);
+            if (spectrogramPanel != nullptr)
+            {
+                spectrogramPanel->setSelectedColorMapId(id, juce::dontSendNotification);
+            }
+            tryToSave();
+            repaint();
+        }
+    };
     colorStyleComboBoxLabel = new Label("Color_Style_Combo_Box_Label");
     colorStyleComboBoxLabel->setText("Color Style Combination", dontSendNotification);
+    colorStyleComboBoxLabel->setColour(Label::ColourIds::textColourId, Colours::white);
 
     extendedColorScaleToggleButton = new ToggleButton("");
     extendedColorScaleToggleButton->addListener(this);
     extendedColorScaleToggleButton->setColour(ToggleButton::ColourIds::tickDisabledColourId, Colours::lightgrey);
     extendedColorScaleToggleButtonLabel = new Label("Extended_Scale_Toggle_Button_Label");
     extendedColorScaleToggleButtonLabel->setText("Extended Scale", dontSendNotification);
+    extendedColorScaleToggleButtonLabel->setColour(Label::ColourIds::textColourId, Colours::white);
 
     triggerChannelComboBox = new ComboBox("Trigger Channel");
     triggerChannelComboBox->setEditableText(false);
@@ -231,6 +255,7 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     triggerChannelComboBox->addSectionHeading("Trigger");
     triggerChannelComboBoxLabel = new Label("Trigger_Channel_Combo_Box_Label");
     triggerChannelComboBoxLabel->setText("Trigger Channel", dontSendNotification);
+    triggerChannelComboBoxLabel->setColour(Label::ColourIds::textColourId, Colours::white);
 
     dataChannelComboBox = new ComboBox("Data Channel");
     dataChannelComboBox->setEditableText(false);
@@ -239,6 +264,7 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     dataChannelComboBox->addSectionHeading("Data");
     dataChannelComboBoxLabel = new Label("Data_Channel_Combo_Box_Label");
     dataChannelComboBoxLabel->setText("Data Channel", dontSendNotification);
+    dataChannelComboBoxLabel->setColour(Label::ColourIds::textColourId, Colours::white);
 
     stimuliNumberSlider = new Slider("stimuliNumberSlider");
     stimuliNumberSlider->setRange(1, 10, 1);
@@ -250,6 +276,7 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     stimuliNumber->setText(String(stimuli), dontSendNotification);
     stimuliNumberLabel = new Label("Stimuli_Number_Label");
     stimuliNumberLabel->setText("Stimuli Number", dontSendNotification);
+    stimuliNumberLabel->setColour(Label::ColourIds::textColourId, Colours::white);
 
     // SETUP BUTTON -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
     trackSpike_IncreaseRate_Slider = new Slider("trackSpike_IncreaseRate_Slider");
@@ -317,39 +344,52 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
                                    spikeTracker->updateContent();
                                }
                            });
-    spikeTracker->setColour(ListBox::backgroundColourId, Colours::lightgrey);
-    spikeTracker->getHeader().addColumn("S", 1, 30);
-    spikeTracker->getHeader().addColumn("Location", 2, 100);
-    spikeTracker->getHeader().addColumn("%", 3, 30);
-    spikeTracker->getHeader().addColumn("Detection Value", 4, 100);
-    spikeTracker->getHeader().addColumn("Track Spike", 5, 30);
-    spikeTracker->getHeader().addColumn("Track Threshold", 6, 30);
-    spikeTracker->getHeader().addColumn("Threshold", 8, 30);
-
-    spikeTracker->getHeader().addColumn("Delete", 7, 30);
+    spikeTracker->setColour(ListBox::backgroundColourId, juce::Colour(0xff262930));
+    spikeTracker->getHeader().setColour(TableHeaderComponent::backgroundColourId, juce::Colour(0xff2c303a));
+    spikeTracker->getHeader().setColour(TableHeaderComponent::textColourId, juce::Colour(0xffe8ecf2));
+    spikeTracker->getHeader().setColour(TableHeaderComponent::outlineColourId, juce::Colour(0xff3d424d));
+    spikeTracker->getHeader().addColumn("#", 1, 32);
+    spikeTracker->getHeader().addColumn("Latency", 2, 78);
+    spikeTracker->getHeader().addColumn("Hit %", 3, 70);
+    spikeTracker->getHeader().addColumn("Det. (uV)", 4, 72);
+    spikeTracker->getHeader().addColumn("Select", 5, 48);
+    spikeTracker->getHeader().addColumn("Track V", 6, 54);
+    spikeTracker->getHeader().addColumn("50% Thresh", 8, 76);
+    spikeTracker->getHeader().addColumn("Del", 7, 38);
     spikeTracker->updateContent();
 
-    addAndMakeVisible(addNewSpikeButton = new juce::TextButton("+"));
+    addAndMakeVisible(addNewSpikeButton = new juce::TextButton("+ Add Spike"));
+    addNewSpikeButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2f4a37));
+    addNewSpikeButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    addNewSpikeButton->setTooltip("Add spike group at current search window");
     addNewSpikeButton->addListener(this);
 
-    addAndMakeVisible(cmLabel = new Label("cm_label"));
-    cmLabel->setText("cm", dontSendNotification);
-
-    addAndMakeVisible(textBox2 = new TextEditor("selectedDataChanText"));
-    textBox2->setText("Data", dontSendNotification);
-
-    addAndMakeVisible(textBox1 = new TextEditor("selectedTriggerChanText"));
-    textBox1->setText("Trigger", dontSendNotification);
+    exportCsvButton = std::make_unique<juce::TextButton>("Export CSV");
+    exportCsvButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2f3b4d));
+    exportCsvButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    exportCsvButton->setTooltip("Export tracked spike history to CSV");
+    exportCsvButton->addListener(this);
+    addAndMakeVisible(exportCsvButton.get());
 
     stimulusSettingsView = createSetupView();
     addAndMakeVisible(stimulusSettingsView.get());
 
-    colorStyleComboBox->setSelectedId(1, juce::dontSendNotification);
+    colorStyleComboBox->setSelectedId(colorStyle, juce::dontSendNotification);
 
     spectrogramControlPanel = new LfpLatencySpectrogramControlPanel(this);
     addAndMakeVisible(spectrogramControlPanel);
 
-    extendedColorScaleToggleButton->setToggleState(extendedColorScale, sendNotificationSync);
+    if (!extendedColorScale && highImageThreshold > 100.0f)
+    {
+        const double presetMax = (highImageThreshold > 500.0f) ? 1000.0 : 500.0;
+        spectrogramControlPanel->setSelectedScalePreset(presetMax, juce::dontSendNotification);
+        spectrogramControlPanel->setImageThresholdMinValue(lowImageThreshold, juce::dontSendNotification);
+        spectrogramControlPanel->setImageThresholdMaxValue(highImageThreshold, juce::dontSendNotification);
+        spectrogramControlPanel->setImageThresholdMinValue(lowImageThreshold, juce::dontSendNotification);
+        spectrogramControlPanel->setDetectionThresholdValue(detectionThreshold, juce::dontSendNotification);
+    }
+
+    extendedColorScaleToggleButton->setToggleState(extendedColorScale, juce::dontSendNotification);
 
     otherControlPanel = new LfpLatencyOtherControlPanel(this);
     addAndMakeVisible(otherControlPanel);
@@ -360,14 +400,219 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     spectrogramPanel->setSearchBoxValue(searchBoxLocation, juce::dontSendNotification);
     spectrogramControlPanel->setSearchBoxWidthValue(searchBoxWidth, juce::dontSendNotification);
 
+    spectrogramPanel->setSelectedColorMapId(colorStyleComboBox->getSelectedId(), juce::dontSendNotification);
+
+    spectrogramPanel->onColorMapChanged = [this](int id)
+    {
+        colorStyle = id;
+        if (colorStyleComboBox != nullptr)
+        {
+            colorStyleComboBox->setSelectedId(id, juce::dontSendNotification);
+        }
+        valuesMap["colorStyle"] = String(id);
+        tryToSave();
+        repaint();
+    };
+
+    spectrogramPanel->onAutoContrastClicked = [this]()
+    {
+        if (auto *spec = spectrogramPanel->getSpectrogram())
+        {
+            float autoLow = 0.0f, autoHigh = 100.0f;
+            if (processor && spec->computeAutoContrast(*processor, autoLow, autoHigh))
+            {
+                double presetMax = 100.0;
+                if (autoHigh > 500.0f)
+                    presetMax = 1000.0;
+                else if (autoHigh > 100.0f)
+                    presetMax = 500.0;
+                else if (autoHigh <= 10.0f)
+                    presetMax = 10.0;
+
+                spectrogramControlPanel->setSelectedScalePreset(presetMax, juce::dontSendNotification);
+                spectrogramControlPanel->setImageThresholdRange(0.0, presetMax, 0.0);
+                lowImageThreshold = std::clamp(autoLow, 0.0f, static_cast<float>(presetMax));
+                highImageThreshold = std::clamp(autoHigh, lowImageThreshold + 1.0f, static_cast<float>(presetMax));
+                detectionThreshold = std::clamp(lowImageThreshold + 0.35f * (highImageThreshold - lowImageThreshold), lowImageThreshold, highImageThreshold);
+
+                spectrogramControlPanel->setImageThresholdMinValue(lowImageThreshold, juce::dontSendNotification);
+                spectrogramControlPanel->setImageThresholdMaxValue(highImageThreshold, juce::dontSendNotification);
+                spectrogramControlPanel->setImageThresholdMinValue(lowImageThreshold, juce::dontSendNotification);
+                spectrogramControlPanel->setDetectionThresholdValue(detectionThreshold, juce::dontSendNotification);
+                spectrogramControlPanel->setLowImageThresholdText(String(lowImageThreshold, 1) + " uV");
+                spectrogramControlPanel->setDetectionThresholdText(String(detectionThreshold, 1) + " uV");
+                spectrogramControlPanel->setHighImageThresholdText(String(highImageThreshold, 1) + " uV");
+
+                extendedColorScale = (presetMax <= 10.0);
+                extendedColorScaleToggleButton->setToggleState(extendedColorScale, juce::dontSendNotification);
+                processor->setSelectedSpikeThreshold(detectionThreshold);
+
+                valuesMap["lowImageThreshold"] = String(lowImageThreshold, 1);
+                valuesMap["highImageThreshold"] = String(highImageThreshold, 1);
+                valuesMap["detectionThreshold"] = String(detectionThreshold, 1);
+                valuesMap["extendedColorScale"] = extendedColorScale ? "1" : "0";
+                tryToSave();
+                repaint();
+            }
+        }
+    };
+
+    spectrogramPanel->onResetViewClicked = [this]()
+    {
+        startingSample = 0;
+        subsamplesPerWindow = 60;
+        spectrogramControlPanel->setStartingSampleValue(0, juce::dontSendNotification);
+        spectrogramControlPanel->setSubsamplesPerWindowValue(60, juce::dontSendNotification);
+        valuesMap["startingSample"] = "0";
+        valuesMap["subsamplesPerWindow"] = "60";
+        tryToSave();
+        repaint();
+    };
+
+    if (auto *spec = spectrogramPanel->getSpectrogram())
+    {
+        spec->onSearchLatencyChanged = [this](int sampleLatency)
+        {
+            setSearchBoxSampleLocation(sampleLatency);
+            if (processor)
+                processor->setSelectedSpikeLocation(std::clamp(sampleLatency, 0, DATA_CACHE_SIZE_SAMPLES - 1));
+            valuesMap["searchBoxLocation"] = String(searchBoxLocation);
+            if (spikeTracker)
+                spikeTracker->updateContent();
+            repaint();
+        };
+
+        spec->onSearchWidthChanged = [this](int halfWindowSamples)
+        {
+            searchBoxWidth = std::clamp(halfWindowSamples, 1, 1000);
+            if (processor)
+                processor->setSelectedSpikeWindow(searchBoxWidth);
+            spectrogramControlPanel->setSearchBoxWidthValue(searchBoxWidth, juce::dontSendNotification);
+            valuesMap["searchBoxWidth"] = String(searchBoxWidth);
+            repaint();
+        };
+
+        spec->onAddSpikeAtSample = [this](int sampleLatency)
+        {
+            setSearchBoxSampleLocation(sampleLatency);
+            SpikeInfo ts = {};
+            ts.threshold = detectionThreshold;
+            ts.spikeSampleLatency = std::clamp(sampleLatency, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+            ts.windowSize = searchBoxWidth;
+            if (processor)
+                processor->addSpikeGroup(ts, true);
+            if (spikeTracker)
+                spikeTracker->updateContent();
+            valuesMap["searchBoxLocation"] = String(searchBoxLocation);
+            tryToSave();
+        };
+
+        spec->onSelectSpikeGroup = [this](int groupIndex)
+        {
+            if (processor)
+                processor->setSelectedSpike(groupIndex);
+            if (spikeTracker)
+                spikeTracker->updateContent();
+            repaint();
+        };
+
+        spec->onViewportChanged = [this](int newStartSample, int newSpw)
+        {
+            const int maxSpw = std::max(1, static_cast<int>(spectrogramControlPanel->getSubsamplesPerWindowMaximum()));
+            startingSample = std::clamp(newStartSample, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+            subsamplesPerWindow = std::clamp(newSpw, 1, maxSpw);
+            spectrogramControlPanel->setStartingSampleValue(startingSample, juce::dontSendNotification);
+            spectrogramControlPanel->setSubsamplesPerWindowValue(subsamplesPerWindow, juce::dontSendNotification);
+            valuesMap["startingSample"] = String(startingSample);
+            valuesMap["subsamplesPerWindow"] = String(subsamplesPerWindow);
+            repaint();
+        };
+
+        spec->onInteractionFinished = [this]()
+        {
+            tryToSave();
+        };
+    }
+
+    spectrogramControlPanel->onStartingSampleChanged = [this](int newStartingSample)
+    {
+        startingSample = std::clamp(newStartingSample, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+        valuesMap["startingSample"] = String(startingSample);
+        repaint();
+    };
+
+    spectrogramControlPanel->onSubsamplesPerWindowChanged = [this](int newSpw)
+    {
+        const int maxSpw = std::max(1, static_cast<int>(spectrogramControlPanel->getSubsamplesPerWindowMaximum()));
+        subsamplesPerWindow = std::clamp(newSpw, 1, maxSpw);
+        valuesMap["subsamplesPerWindow"] = String(subsamplesPerWindow);
+        repaint();
+    };
+
+    spectrogramControlPanel->onSearchBoxWidthChanged = [this](int newWidth)
+    {
+        searchBoxWidth = std::clamp(newWidth, 1, 1000);
+        if (processor != nullptr)
+            processor->setSelectedSpikeWindow(searchBoxWidth);
+        valuesMap["searchBoxWidth"] = String(searchBoxWidth);
+        repaint();
+    };
+
+    spectrogramControlPanel->onThresholdsEdited = [this](float low, float det, float high)
+    {
+        lowImageThreshold = low;
+        detectionThreshold = det;
+        highImageThreshold = high;
+        if (processor != nullptr)
+            processor->setSelectedSpikeThreshold(detectionThreshold);
+        valuesMap["lowImageThreshold"] = String(lowImageThreshold, 1);
+        valuesMap["detectionThreshold"] = String(detectionThreshold, 1);
+        valuesMap["highImageThreshold"] = String(highImageThreshold, 1);
+        repaint();
+    };
+
+    spectrogramControlPanel->onScalePresetChanged = [this](double maxRangeUv)
+    {
+        extendedColorScale = (maxRangeUv <= 10.0);
+        if (extendedColorScaleToggleButton != nullptr)
+            extendedColorScaleToggleButton->setToggleState(extendedColorScale, juce::dontSendNotification);
+
+        const float maxF = static_cast<float>(maxRangeUv);
+        lowImageThreshold = std::clamp(lowImageThreshold, 0.0f, maxF);
+        highImageThreshold = std::clamp(highImageThreshold, lowImageThreshold, maxF);
+        if (highImageThreshold <= lowImageThreshold)
+        {
+            highImageThreshold = std::min(maxF, lowImageThreshold + 1.0f);
+        }
+        detectionThreshold = std::clamp(detectionThreshold, lowImageThreshold, highImageThreshold);
+
+        if (processor != nullptr)
+            processor->setSelectedSpikeThreshold(detectionThreshold);
+
+        spectrogramControlPanel->setImageThresholdMinValue(lowImageThreshold, juce::dontSendNotification);
+        spectrogramControlPanel->setImageThresholdMaxValue(highImageThreshold, juce::dontSendNotification);
+        spectrogramControlPanel->setImageThresholdMinValue(lowImageThreshold, juce::dontSendNotification);
+        spectrogramControlPanel->setDetectionThresholdValue(detectionThreshold, juce::dontSendNotification);
+
+        valuesMap["extendedColorScale"] = extendedColorScale ? "1" : "0";
+        valuesMap["lowImageThreshold"] = String(lowImageThreshold, 1);
+        valuesMap["detectionThreshold"] = String(detectionThreshold, 1);
+        valuesMap["highImageThreshold"] = String(highImageThreshold, 1);
+        tryToSave();
+        repaint();
+    };
+
+    spectrogramControlPanel->onInteractionFinished = [this]()
+    {
+        tryToSave();
+    };
+
     rightMiddlePanel = new LfpLatencyRightMiddlePanel(this);
 
     rightMiddlePanel->setROISpikeLatencyText(String(searchBoxLocation));
     rightMiddlePanel->setROISpikeMagnitudeText("NaN");
 
     setSize(700, 900);
-
-    spikeDetected = false;
 }
 
 LfpLatencyProcessorVisualizerContentComponent::~LfpLatencyProcessorVisualizerContentComponent()
@@ -381,14 +626,16 @@ LfpLatencyProcessorVisualizerContentComponent::~LfpLatencyProcessorVisualizerCon
     {
         stimulusVoltageSlider->setLookAndFeel(nullptr);
     }
+    if (exportCsvButton != nullptr)
+    {
+        exportCsvButton->removeListener(this);
+        exportCsvButton.reset();
+    }
 
     tryToSave();
 
     colorStyleComboBox = nullptr;
     stimulusVoltageSlider = nullptr;
-
-    textBox1 = nullptr;
-    textBox2 = nullptr;
 
     triggerChannelComboBox = nullptr;
     dataChannelComboBox = nullptr;
@@ -413,8 +660,7 @@ LfpLatencyProcessorVisualizerContentComponent::~LfpLatencyProcessorVisualizerCon
 //==============================================================================
 void LfpLatencyProcessorVisualizerContentComponent::paint(Graphics &g)
 {
-    g.fillAll(Colours::grey);
-    g.setOpacity(1.0f);
+    g.fillAll(juce::Colour(0xff2b2e34));
 }
 
 void LfpLatencyProcessorVisualizerContentComponent::resized()
@@ -422,39 +668,77 @@ void LfpLatencyProcessorVisualizerContentComponent::resized()
     auto area = getLocalBounds();
 
     auto rightPane = area.removeFromRight(300);
-    auto leftPane = area;
-
-    auto leftTop = leftPane.withTrimmedBottom(static_cast<int>(0.2 * leftPane.getHeight()));
-    auto leftBottom = leftPane.withTrimmedTop(static_cast<int>(0.8 * leftPane.getHeight()));
-
-    spectrogramControlPanel->setBounds(leftTop.removeFromBottom(100));
-    spectrogramPanel->setBounds(leftTop);
-
-    // #TODO: rename otherControlPanel to SpikeTable
-    otherControlPanel->setBounds(rightPane.removeFromTop(50));
-
+    otherControlPanel->setBounds(rightPane.removeFromTop(44));
     ppControllerComponent->setBounds(rightPane.removeFromTop(PPCONTROLLER_HEIGHT));
+    stimulusSettingsView->setBounds(rightPane);
 
-    stimulusSettingsView->setBounds(rightPane.removeFromTop(400));
+    auto leftPane = area;
+    const int tableHeight = std::clamp(static_cast<int>(0.22 * leftPane.getHeight()), 120, 200);
+    auto leftBottom = leftPane.removeFromBottom(tableHeight);
 
-    auto st_main = leftBottom.withTrimmedBottom(20);
-    auto st_button = leftBottom.removeFromBottom(20).removeFromRight(20);
-    spikeTracker->setBounds(st_main);
-    addNewSpikeButton->setBounds(st_button);
+    auto bottomToolbar = leftBottom.removeFromBottom(24);
+    exportCsvButton->setBounds(bottomToolbar.removeFromRight(95));
+    bottomToolbar.removeFromRight(4);
+    addNewSpikeButton->setBounds(bottomToolbar.removeFromRight(100));
+    spikeTracker->setBounds(leftBottom);
+
+    spectrogramControlPanel->setBounds(leftPane.removeFromBottom(108));
+    spectrogramPanel->setBounds(leftPane);
 }
 
 bool LfpLatencyProcessorVisualizerContentComponent::keyPressed(const KeyPress &k)
 {
-    // Increase search box location
-    if ((k == KeyPress::rightKey || k == KeyPress::numberPad6) && (searchBoxLocation < SPECTROGRAM_HEIGHT))
+    if (k == KeyPress::F1Key || k == KeyPress::F2Key || k == KeyPress::F3Key || k == KeyPress::F4Key)
     {
-        spectrogramPanel->changeSearchBoxValue(5);
+        int idx = 0;
+        if (k == KeyPress::F2Key)
+            idx = 1;
+        else if (k == KeyPress::F3Key)
+            idx = 2;
+        else if (k == KeyPress::F4Key)
+            idx = 3;
+
+        if (processor != nullptr)
+            processor->setSelectedSpike(idx);
+        if (spikeTracker != nullptr)
+            spikeTracker->updateContent();
+        repaint();
+        return true;
+    }
+    if (k == KeyPress::escapeKey)
+    {
+        if (processor != nullptr)
+            processor->setSelectedSpike(-1);
+        if (spikeTracker != nullptr)
+            spikeTracker->updateContent();
+        repaint();
+        return true;
+    }
+
+    const int maxSearchLoc = spectrogramPanel ? spectrogramPanel->getImageHeight() : SPECTROGRAM_HEIGHT;
+
+    // Increase search box location
+    if ((k == KeyPress::rightKey || k == KeyPress::numberPad6) && (searchBoxLocation < maxSearchLoc))
+    {
+        searchBoxLocation = std::clamp(searchBoxLocation + 5, 0, maxSearchLoc);
+        if (spectrogramPanel != nullptr)
+            spectrogramPanel->setSearchBoxValue(searchBoxLocation, juce::dontSendNotification);
+        if (processor != nullptr)
+            processor->setSelectedSpikeLocation(getSearchBoxSampleLocation());
+        valuesMap["searchBoxLocation"] = String(searchBoxLocation);
+        repaint();
         return true;
     }
     // Decrease search box location
     else if ((k == KeyPress::leftKey || k == KeyPress::numberPad4) && (searchBoxLocation > 0))
     {
-        spectrogramPanel->changeSearchBoxValue(-5);
+        searchBoxLocation = std::clamp(searchBoxLocation - 5, 0, maxSearchLoc);
+        if (spectrogramPanel != nullptr)
+            spectrogramPanel->setSearchBoxValue(searchBoxLocation, juce::dontSendNotification);
+        if (processor != nullptr)
+            processor->setSelectedSpikeLocation(getSearchBoxSampleLocation());
+        valuesMap["searchBoxLocation"] = String(searchBoxLocation);
+        repaint();
         return true;
     }
 
@@ -516,7 +800,7 @@ bool LfpLatencyProcessorVisualizerContentComponent::keyPressed(const KeyPress &k
     return false;
 }
 
-int LfpLatencyProcessorVisualizerContentComponent::getSearchBoxSampleLocation()
+int LfpLatencyProcessorVisualizerContentComponent::getSearchBoxSampleLocation() const
 {
     return (searchBoxLocation * subsamplesPerWindow) + startingSample;
 }
@@ -528,6 +812,79 @@ void LfpLatencyProcessorVisualizerContentComponent::setSearchBoxSampleLocation(i
     out = std::clamp(out, 0, spectrogramPanel->getImageHeight());
     spectrogramPanel->setSearchBoxValue(out, juce::dontSendNotification);
     searchBoxLocation = out;
+}
+
+int LfpLatencyProcessorVisualizerContentComponent::getSearchBoxWidth() const
+{
+    return searchBoxWidth;
+}
+
+double LfpLatencyProcessorVisualizerContentComponent::getSampleRate() const
+{
+    return currentSampleRate;
+}
+
+void LfpLatencyProcessorVisualizerContentComponent::setSampleRate(double sr)
+{
+    const double validSr = (std::isfinite(sr) && sr > 0.0) ? sr : 30000.0;
+    if (std::abs(validSr - currentSampleRate) > 1.0e-6)
+    {
+        currentSampleRate = validSr;
+        if (spectrogramControlPanel != nullptr)
+        {
+            spectrogramControlPanel->setSampleRate(currentSampleRate);
+        }
+    }
+}
+
+void LfpLatencyProcessorVisualizerContentComponent::exportSpikeHistoryToCsv()
+{
+    if (processor == nullptr)
+    {
+        return;
+    }
+
+    const auto rows = processor->getAllSpikeHistoryForExport();
+    FileChooser chooser("Export Tracked Spikes CSV", CoreServices::getDefaultUserSaveDirectory(), "*.csv");
+    if (!chooser.browseForFileToSave(true))
+    {
+        return;
+    }
+
+    File targetFile = chooser.getResult();
+    if (targetFile.getFileExtension().isEmpty())
+    {
+        targetFile = targetFile.withFileExtension(".csv");
+    }
+
+    FileOutputStream output(targetFile);
+    if (!output.openedOk())
+    {
+        return;
+    }
+
+    output.setPosition(0);
+    output.truncate();
+
+    const double sr = (currentSampleRate > 0.0) ? currentSampleRate : 30000.0;
+    std::ostringstream csv;
+    csv << "spikeGroup,trackIndex,spikeSampleNumber,spikeSampleLatency_samples,spikeLatency_ms,spikePeakValue_uV,threshold_uV,stimulusVoltage_V\n";
+    csv << std::fixed;
+    for (const auto &row : rows)
+    {
+        const double latencyMs = (static_cast<double>(row.info.spikeSampleLatency) * 1000.0) / sr;
+        csv << (row.groupIndex + 1) << ","
+            << row.info.trackIndex << ","
+            << row.info.spikeSampleNumber << ","
+            << row.info.spikeSampleLatency << ","
+            << std::setprecision(3) << latencyMs << ","
+            << std::setprecision(2) << row.info.spikePeakValue << ","
+            << std::setprecision(2) << row.info.threshold << ","
+            << std::setprecision(3) << row.info.stimulusVoltage << "\n";
+    }
+
+    output.writeText(csv.str(), false, false, "\n");
+    output.flush();
 }
 
 void LfpLatencyProcessorVisualizerContentComponent::sliderValueChanged(Slider *sliderThatWasMoved)
@@ -729,7 +1086,6 @@ std::unique_ptr<Component> LfpLatencyProcessorVisualizerContentComponent::create
     view->addAndMakeVisible(trackSpike_DecreaseRate_Slider);
     view->addAndMakeVisible(trackSpike_DecreaseRate_Text);
     view->addAndMakeVisible(trackSpike_DecreaseRate_Slider_Label);
-    view->addAndMakeVisible(rightMiddlePanel);
 
     trackSpike_IncreaseRate_Text->setBounds(84, 101, 72, 24);
     trackSpike_IncreaseRate_Slider->setBounds(120, 130, 72, 72);
@@ -759,18 +1115,28 @@ void LfpLatencyProcessorVisualizerContentComponent::buttonClicked(Button *button
 {
     if (buttonThatWasClicked == extendedColorScaleToggleButton)
     {
-        if (buttonThatWasClicked->getToggleState() == true)
+        extendedColorScale = buttonThatWasClicked->getToggleState();
+        if (extendedColorScale)
         {
             // If using extended scale (eg when using file reader)
+            spectrogramControlPanel->setSelectedScalePreset(10.0, juce::dontSendNotification);
             spectrogramControlPanel->setImageThresholdRange(0, 10, 0);
             valuesMap["extendedColorScale"] = "1";
         }
         else
         {
             // If using regular scale (eg when using FPGA real time data)
+            spectrogramControlPanel->setSelectedScalePreset(100.0, juce::dontSendNotification);
             spectrogramControlPanel->setImageThresholdRange(0, 100, 0);
             valuesMap["extendedColorScale"] = "0";
         }
+        lowImageThreshold = static_cast<float>(spectrogramControlPanel->getImageThresholdMinValue());
+        highImageThreshold = static_cast<float>(spectrogramControlPanel->getImageThresholdMaxValue());
+        detectionThreshold = std::clamp(detectionThreshold, lowImageThreshold, highImageThreshold);
+        valuesMap["lowImageThreshold"] = String(lowImageThreshold, 1);
+        valuesMap["highImageThreshold"] = String(highImageThreshold, 1);
+        valuesMap["detectionThreshold"] = String(detectionThreshold, 1);
+        repaint();
     }
     if (buttonThatWasClicked->getName() == "Setup")
     {
@@ -844,6 +1210,11 @@ void LfpLatencyProcessorVisualizerContentComponent::buttonClicked(Button *button
             processor->addSpikeGroup(ts, true);
         }
         spikeTracker->updateContent();
+    }
+    if (buttonThatWasClicked == exportCsvButton.get())
+    {
+        exportSpikeHistoryToCsv();
+        return;
     }
     tryToSave();
 }

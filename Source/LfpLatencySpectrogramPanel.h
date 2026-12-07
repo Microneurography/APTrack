@@ -28,23 +28,28 @@
 #define LFPLATENCYSPECTROGRAMPANEL_H
 
 #include <EditorHeaders.h>
-
-#include "LfpLatencySpectrogram.h"
-#include "LfpLatencyProcessorVisualizerContentComponent.h"
+#include "APTrackColours.h"
 #include "LfpLatencyProcessor.h"
-#include "LfpLatencyElements.h"
+#include "LfpLatencySpectrogram.h"
+#include <cstdint>
+#include <functional>
+#include <memory>
 
-class LfpLatencySpectrogram;
 class LfpLatencyProcessorVisualizerContentComponent;
 
 class LfpLatencySpectrogramPanel : public Component
 {
 public:
-    LfpLatencySpectrogramPanel(LfpLatencyProcessorVisualizerContentComponent *content);
+    LfpLatencySpectrogramPanel(LfpLatencyProcessorVisualizerContentComponent *contentPtr);
     void resized() override;
     void paint(Graphics &g) override;
 
-    void updateSpectrogram(LfpLatencyProcessor &processor, const LfpLatencyProcessorVisualizerContentComponent &content);
+    LfpLatencySpectrogram *getSpectrogram() const;
+    void updateSpectrogram(LfpLatencyProcessor &processor, const LfpLatencyProcessorVisualizerContentComponent &visualizerContent);
+    void notifyTriggerReceived(uint32_t sweepNumber);
+    void setSpikeStatus(bool hasActiveOrTracked, bool hasTrial, bool lastHit);
+    void setSelectedColorMapId(int id, juce::NotificationType notification = juce::dontSendNotification);
+
     void setSearchBoxValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSearchBoxValue() const;
     void changeSearchBoxValue(double deltaValue);
@@ -53,15 +58,26 @@ public:
     int getImageHeight() const;
     int getImageWidth() const;
 
+    std::function<void(int colorMapId)> onColorMapChanged;
+    std::function<void()> onAutoContrastClicked;
+    std::function<void()> onResetViewClicked;
+
 private:
-    ScopedPointer<GroupComponent> outline;
-    ScopedPointer<LfpLatencySpectrogram> spectrogram;
-    ScopedPointer<LfpLatencyLabelLinearVerticalSliderNoTextBox> searchBox;
-    ScopedPointer<LfpLatencyLabelSliderNoTextBox> searchBoxWidth;
-    ScopedPointer<LfpLatencySearchBox> searchBoxRectangle;
-    ScopedPointer<Label> spikeIndicator;
+    std::unique_ptr<LfpLatencySpectrogram> spectrogram;
+    std::unique_ptr<ComboBox> colorMapComboBox;
+    std::unique_ptr<TextButton> autoContrastButton;
+    std::unique_ptr<TextButton> resetViewButton;
 
     const LfpLatencyProcessorVisualizerContentComponent &content;
+
+    uint32_t currentSweepNumber = 0;
+    double lastTriggerMs = -10000.0;
+    bool hasActiveOrTrackedSpike = false;
+    bool hasSpikeTrial = false;
+    bool lastSpikeHit = false;
+
+    double cachedSearchBoxValue = 150.0;
+    double cachedSearchBoxWidth = 30.0;
 };
 
 #endif

@@ -25,114 +25,404 @@
 */
 
 #include "LfpLatencySpectrogramPanel.h"
+#include "LfpLatencyProcessorVisualizerContentComponent.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
 
-LfpLatencySpectrogramPanel::LfpLatencySpectrogramPanel(LfpLatencyProcessorVisualizerContentComponent *content)
-    : content(*content)
+namespace
 {
-    outline = new GroupComponent("Spectrogram");
-    spectrogram = new LfpLatencySpectrogram();
-    searchBox = new LfpLatencyLabelLinearVerticalSliderNoTextBox("Search Box");
-    searchBoxWidth = new LfpLatencyLabelSliderNoTextBox("Search Box Width");
-    searchBoxRectangle = new LfpLatencySearchBox(*content, *spectrogram);
-    spikeIndicator = new Label("Spike Found");
+constexpr int kToolbarHeight = 26;
+constexpr int kPlotPadding = 6;
+constexpr int kYAxisWidth = 56;
+constexpr int kColorbarWidth = 44;
+constexpr int kXAxisHeight = 22;
 
-    spikeIndicator->setText("Spike Tracked", sendNotification);
-    spikeIndicator->setColour(Label::ColourIds::textColourId, Colours::grey);
+juce::String formatAxisValue(float value)
+{
+    if (std::abs(value) >= 100.0f || std::abs(value - std::round(value)) < 0.05f)
+    {
+        return juce::String(static_cast<int>(std::lround(value)));
+    }
+    return juce::String(value, 1);
+}
+} // namespace
 
-    searchBox->setSliderRange(0, spectrogram->getImageHeight(), 1);
-    searchBox->addSliderListener(content);
-    searchBox->setSliderValue(10);
+LfpLatencySpectrogramPanel::LfpLatencySpectrogramPanel(LfpLatencyProcessorVisualizerContentComponent *contentPtr)
+    : content(*contentPtr)
+{
+    spectrogram = std::make_unique<LfpLatencySpectrogram>();
 
-    searchBoxWidth->setSliderRange(1, 1000, 10);
-    searchBoxWidth->addSliderListener(content);
-    searchBoxWidth->setSliderValue(3);
+    colorMapComboBox = std::make_unique<ComboBox>("ColorMapComboBox");
+    colorMapComboBox->setEditableText(false);
+    colorMapComboBox->setJustificationType(Justification::centredLeft);
+    colorMapComboBox->addItem("WHOT", kWhot);
+    colorMapComboBox->addItem("BHOT", kBhot);
+    colorMapComboBox->addItem("Gray (Dark)", kGrayDark);
+    colorMapComboBox->addItem("Gray (Light)", kGrayLight);
+    colorMapComboBox->addItem("Waterfall Lines", kLines);
+    colorMapComboBox->addItem("Viridis", kViridis);
+    colorMapComboBox->addItem("Inferno", kInferno);
+    colorMapComboBox->addItem("Inferno + Thresh", kInfernoThreshold);
+    colorMapComboBox->setSelectedId(kWhot, juce::dontSendNotification);
+    colorMapComboBox->setColour(ComboBox::backgroundColourId, juce::Colour(0xff2c303a));
+    colorMapComboBox->setColour(ComboBox::textColourId, juce::Colour(0xffe8ecf2));
+    colorMapComboBox->setColour(ComboBox::outlineColourId, juce::Colour(0xff4a4f59));
+    colorMapComboBox->onChange = [this]()
+    {
+        if (onColorMapChanged)
+        {
+            onColorMapChanged(colorMapComboBox->getSelectedId());
+        }
+        repaint();
+    };
 
-    addAndMakeVisible(outline);
-    addAndMakeVisible(spectrogram);
-    addAndMakeVisible(searchBox);
-    addAndMakeVisible(searchBoxRectangle);
-    addAndMakeVisible(spikeIndicator);
+    autoContrastButton = std::make_unique<TextButton>("Auto");
+    autoContrastButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2c303a));
+    autoContrastButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    autoContrastButton->onClick = [this]()
+    {
+        if (onAutoContrastClicked)
+        {
+            onAutoContrastClicked();
+        }
+    };
+
+    resetViewButton = std::make_unique<TextButton>("Reset");
+    resetViewButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2c303a));
+    resetViewButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    resetViewButton->onClick = [this]()
+    {
+        if (onResetViewClicked)
+        {
+            onResetViewClicked();
+        }
+    };
+
+    addAndMakeVisible(spectrogram.get());
+    addAndMakeVisible(colorMapComboBox.get());
+    addAndMakeVisible(autoContrastButton.get());
+    addAndMakeVisible(resetViewButton.get());
 }
 
 void LfpLatencySpectrogramPanel::resized()
 {
     auto area = getLocalBounds();
-    outline->setBounds(area);
+    auto toolbar = area.removeFromTop(kToolbarHeight);
+    toolbar.reduce(6, 3);
 
-    auto borderWidth = 20;
-    area = area.withSizeKeepingCentre(getWidth() - 2 * borderWidth, getHeight() - 2 * borderWidth);
+    resetViewButton->setBounds(toolbar.removeFromRight(44));
+    toolbar.removeFromRight(4);
+    autoContrastButton->setBounds(toolbar.removeFromRight(40));
+    toolbar.removeFromRight(4);
+    colorMapComboBox->setBounds(toolbar.removeFromRight(118));
 
-    auto widthOfSearchBox = 15;
-    auto searchBoxArea = area.removeFromRight(widthOfSearchBox);
-    auto offset = 5;
-    // searchBoxArea.setX(searchBoxArea.getX() - offset); //disabled as the 'bobble' overlays the main viewer.
-    searchBoxArea.setWidth(searchBoxArea.getWidth() + offset);
-    searchBoxArea.setHeight(searchBoxArea.getHeight() + 16); // #HACK! this is to keep search box in line with the margin of the scrollbar :(
-    searchBoxArea.setY(searchBoxArea.getY() - 8);
+    area.reduce(kPlotPadding, kPlotPadding);
+    area.removeFromLeft(kYAxisWidth);
+    area.removeFromRight(kColorbarWidth);
+    area.removeFromBottom(kXAxisHeight);
 
-    searchBox->setBounds(searchBoxArea);
-
-    spectrogram->setBounds(area);
-
-    // spikeIndicator->setBounds(searchBoxWidthArea.removeFromLeft(area.getWidth()));
-
-    searchBoxRectangle->setBounds(area);
+    if (spectrogram)
+    {
+        spectrogram->setBounds(area);
+    }
 }
 
 void LfpLatencySpectrogramPanel::paint(Graphics &g)
 {
-    auto area = getLocalBounds();
+    const auto bounds = getLocalBounds().toFloat();
+    g.setColour(juce::Colour(0xff23262d));
+    g.fillRoundedRectangle(bounds, 4.0f);
+    g.setColour(juce::Colour(0xff3d424d));
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 
-    auto widthOfSearchBox = 80;
-    auto searchBoxArea = area.removeFromRight(widthOfSearchBox);
-    searchBoxArea.setX(searchBoxArea.getX() - 25);
-    searchBoxArea.setWidth(searchBoxArea.getWidth() - 78);
-    searchBoxArea.setHeight(area.getHeight() - 104);
-    searchBoxArea.setY(area.getY() + 20);
+    // Top mini-toolbar separator
+    g.setColour(juce::Colour(0xff3d424d));
+    g.drawHorizontalLine(kToolbarHeight, 1.0f, bounds.getWidth() - 1.0f);
 
-    g.setColour(Colours::white);
-    g.fillRect(searchBoxArea);
+    // Trigger LED
+    const bool ledLit = (juce::Time::getMillisecondCounterHiRes() - lastTriggerMs) < 250.0;
+    g.setColour(ledLit ? juce::Colour(0xff4caf50) : juce::Colour(0xff454b54));
+    g.fillEllipse(10.0f, 9.0f, 8.0f, 8.0f);
+    g.setColour(juce::Colour(0xff14161a));
+    g.drawEllipse(10.0f, 9.0f, 8.0f, 8.0f, 0.8f);
+
+    // Sweep number
+    g.setColour(juce::Colour(0xffe8ecf2));
+    g.setFont(juce::Font(juce::FontOptions(12.0f)));
+    g.drawText("Sweep #" + juce::String(currentSweepNumber),
+               23,
+               3,
+               72,
+               kToolbarHeight - 6,
+               juce::Justification::centredLeft,
+               true);
+
+    // Spike Hit/Miss pill
+    juce::String statusText = "Idle";
+    juce::Colour pillBg(0xff2d313a);
+    juce::Colour pillBorder(0xff454b54);
+    juce::Colour pillText(0xff9aa3b2);
+
+    if (hasActiveOrTrackedSpike && hasSpikeTrial)
+    {
+        if (lastSpikeHit)
+        {
+            statusText = "SPIKE HIT";
+            pillBg = juce::Colour(0xff1b3b24);
+            pillBorder = juce::Colour(0xff4caf50);
+            pillText = juce::Colour(0xff81c784);
+        }
+        else
+        {
+            statusText = "MISS";
+            pillBg = juce::Colour(0xff3d2024);
+            pillBorder = juce::Colour(0xffe57373);
+            pillText = juce::Colour(0xffef9a9a);
+        }
+    }
+
+    const juce::Rectangle<float> pillRect(98.0f, 4.0f, 68.0f, 18.0f);
+    g.setColour(pillBg);
+    g.fillRoundedRectangle(pillRect, 4.0f);
+    g.setColour(pillBorder);
+    g.drawRoundedRectangle(pillRect, 4.0f, 1.0f);
+    g.setColour(pillText);
+    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
+    g.drawText(statusText, pillRect, juce::Justification::centred, false);
+
+    if (!spectrogram)
+    {
+        return;
+    }
+
+    const auto plot = spectrogram->getBounds();
+    if (plot.isEmpty())
+    {
+        return;
+    }
+
+    // Plot border
+    g.setColour(juce::Colour(0xff3d424d));
+    g.drawRect(plot.expanded(1), 1);
+
+    // Left Y-axis ticks & labels (ms)
+    const double sr = (spectrogram->getCachedSampleRate() > 0.0) ? spectrogram->getCachedSampleRate() : 30000.0;
+    const int startSample = spectrogram->getCachedStartSample();
+    const int visibleSamples = spectrogram->getCachedVisibleSamples();
+    const double startMs = (static_cast<double>(startSample) * 1000.0) / sr;
+    const double visibleSpanMs = (static_cast<double>(visibleSamples) * 1000.0) / sr;
+    const double endMs = startMs + visibleSpanMs;
+    const double stepMs = chooseNiceTickStepMs(visibleSpanMs, plot.getHeight());
+
+    g.setFont(juce::Font(juce::FontOptions(10.5f)));
+    if (stepMs > 0.0)
+    {
+        const double firstTickMs = std::ceil(startMs / stepMs) * stepMs;
+        for (double tickMs = firstTickMs; tickMs <= endMs + 1e-6; tickMs += stepMs)
+        {
+            const float samplePos = static_cast<float>((tickMs * sr) / 1000.0);
+            const float y = static_cast<float>(plot.getY()) + spectrogram->sampleToY(samplePos);
+            if (y < static_cast<float>(plot.getY() - 1) || y > static_cast<float>(plot.getBottom() + 1))
+            {
+                continue;
+            }
+
+            const int yi = static_cast<int>(std::lround(y));
+            g.setColour(juce::Colour(0xff7d8594));
+            g.drawHorizontalLine(yi, static_cast<float>(plot.getX() - 4), static_cast<float>(plot.getX()));
+
+            const juce::String tickLabel = (std::abs(tickMs - std::round(tickMs)) < 1e-3)
+                                               ? juce::String(static_cast<int>(std::lround(tickMs)))
+                                               : juce::String(tickMs, 1);
+            g.setColour(juce::Colour(0xffb8c0cc));
+            g.drawText(tickLabel + " ms",
+                       4,
+                       yi - 7,
+                       std::max(0, plot.getX() - 10),
+                       14,
+                       juce::Justification::centredRight,
+                       false);
+        }
+    }
+
+    g.setColour(juce::Colour(0xff8e96a4));
+    g.setFont(juce::Font(juce::FontOptions(10.0f)));
+    g.drawText("ms",
+               4,
+               plot.getBottom() + 3,
+               std::max(0, plot.getX() - 10),
+               14,
+               juce::Justification::centredRight,
+               false);
+
+    // Bottom X-axis sweep ticks
+    struct SweepTick
+    {
+        int age;
+        const char *label;
+    };
+    const int tracksToDisplay = spectrogram->getTracksToDisplay();
+    const bool isLinesMode = (content.getColorStyleComboBoxSelectedId() == kLines) || (tracksToDisplay <= 30);
+
+    static constexpr std::array<SweepTick, 5> kFullTicks = {{
+        {59, "-60"},
+        {45, "-45"},
+        {30, "-30"},
+        {15, "-15"},
+        {0, "Now"}
+    }};
+    static constexpr std::array<SweepTick, 3> kLinesTicks = {{
+        {29, "-30"},
+        {15, "-15"},
+        {0, "Now"}
+    }};
+
+    g.setFont(juce::Font(juce::FontOptions(10.5f)));
+    const SweepTick *ticksPtr = isLinesMode ? kLinesTicks.data() : kFullTicks.data();
+    const size_t ticksCount = isLinesMode ? kLinesTicks.size() : kFullTicks.size();
+
+    for (size_t i = 0; i < ticksCount; ++i)
+    {
+        const int age = ticksPtr[i].age;
+        if (age >= tracksToDisplay)
+        {
+            continue;
+        }
+        const float x = static_cast<float>(plot.getX()) + spectrogram->trackAgeToXCenter(age);
+        const int xi = static_cast<int>(std::lround(x));
+        g.setColour(juce::Colour(0xff7d8594));
+        g.drawVerticalLine(xi, static_cast<float>(plot.getBottom()), static_cast<float>(plot.getBottom() + 4));
+
+        const int labelW = 30;
+        const int labelX = std::clamp(xi - labelW / 2, plot.getX() - 12, plot.getRight() - labelW + 10);
+        g.setColour(juce::Colour(0xffb8c0cc));
+        g.drawText(ticksPtr[i].label,
+                   labelX,
+                   plot.getBottom() + 4,
+                   labelW,
+                   15,
+                   juce::Justification::centred,
+                   false);
+    }
+
+    // Right Colorbar
+    const int cbX = plot.getRight() + 5;
+    const int cbW = 14;
+    const int cbY = plot.getY();
+    const int cbH = plot.getHeight();
+    if (cbH > 0)
+    {
+        const float low = content.getLowImageThreshold();
+        const float high = std::max(low + 1e-4f, content.getHighImageThreshold());
+        const float det = content.getDetectionThreshold();
+        const int colorId = content.getColorStyleComboBoxSelectedId();
+
+        for (int py = 0; py < cbH; ++py)
+        {
+            const float norm = (cbH > 1) ? (1.0f - static_cast<float>(py) / static_cast<float>(cbH - 1)) : 0.0f;
+            const float raw = low + norm * (high - low);
+            g.setColour(sampleColorMap(colorId, norm, raw, det, high));
+            g.fillRect(cbX, cbY + py, cbW, 1);
+        }
+
+        g.setColour(juce::Colour(0xff4a4f59));
+        g.drawRect(cbX, cbY, cbW, cbH, 1);
+
+        const float detNorm = std::clamp((det - low) / (high - low), 0.0f, 1.0f);
+        const float detY = static_cast<float>(cbY) + (1.0f - detNorm) * static_cast<float>(cbH);
+        g.setColour(juce::Colour(0xff00e5ff));
+        g.drawLine(static_cast<float>(cbX - 2), detY, static_cast<float>(cbX + cbW + 2), detY, 1.5f);
+
+        const int labelX = cbX + cbW + 3;
+        const int labelW = std::max(18, getWidth() - labelX - 2);
+        g.setFont(juce::Font(juce::FontOptions(9.5f)));
+
+        g.setColour(juce::Colour(0xffb8c0cc));
+        g.drawText(formatAxisValue(high), labelX, cbY - 2, labelW, 12, juce::Justification::centredLeft, false);
+        g.drawText(formatAxisValue(low), labelX, cbY + cbH - 10, labelW, 12, juce::Justification::centredLeft, false);
+
+        if (cbH >= 36)
+        {
+            const int detLabelY = std::clamp(static_cast<int>(std::lround(detY)) - 6, cbY + 11, cbY + cbH - 22);
+            g.setColour(juce::Colour(0xff00e5ff));
+            g.drawText(formatAxisValue(det), labelX, detLabelY, labelW, 12, juce::Justification::centredLeft, false);
+        }
+    }
 }
 
-void LfpLatencySpectrogramPanel::updateSpectrogram(LfpLatencyProcessor &processor, const LfpLatencyProcessorVisualizerContentComponent &content)
+LfpLatencySpectrogram *LfpLatencySpectrogramPanel::getSpectrogram() const
 {
-    spectrogram->update(processor, content);
+    return spectrogram.get();
 }
 
-void LfpLatencySpectrogramPanel::setSearchBoxValue(double newValue, juce::NotificationType notification)
+void LfpLatencySpectrogramPanel::updateSpectrogram(LfpLatencyProcessor &processor,
+                                                   const LfpLatencyProcessorVisualizerContentComponent &visualizerContent)
 {
-    searchBox->setSliderValue(newValue, notification);
+    if (spectrogram)
+    {
+        spectrogram->update(processor, visualizerContent);
+        currentSweepNumber = spectrogram->getCachedCurrentTrack();
+    }
+}
+
+void LfpLatencySpectrogramPanel::notifyTriggerReceived(uint32_t sweepNumber)
+{
+    currentSweepNumber = sweepNumber;
+    lastTriggerMs = juce::Time::getMillisecondCounterHiRes();
+    repaint();
+}
+
+void LfpLatencySpectrogramPanel::setSpikeStatus(bool hasActiveOrTracked, bool hasTrial, bool lastHit)
+{
+    hasActiveOrTrackedSpike = hasActiveOrTracked;
+    hasSpikeTrial = hasTrial;
+    lastSpikeHit = lastHit;
+    repaint();
+}
+
+void LfpLatencySpectrogramPanel::setSelectedColorMapId(int id, juce::NotificationType notification)
+{
+    if (colorMapComboBox)
+    {
+        colorMapComboBox->setSelectedId(id, notification);
+    }
+}
+
+void LfpLatencySpectrogramPanel::setSearchBoxValue(double newValue, juce::NotificationType)
+{
+    cachedSearchBoxValue = newValue;
 }
 
 double LfpLatencySpectrogramPanel::getSearchBoxValue() const
 {
-    return searchBox->getSliderValue();
+    return cachedSearchBoxValue;
 }
 
 void LfpLatencySpectrogramPanel::changeSearchBoxValue(double deltaValue)
 {
-    setSearchBoxValue(getSearchBoxValue() + deltaValue, juce::sendNotificationSync);
+    cachedSearchBoxValue += deltaValue;
 }
 
-void LfpLatencySpectrogramPanel::setSearchBoxWidthValue(double newValue, juce::NotificationType notification)
+void LfpLatencySpectrogramPanel::setSearchBoxWidthValue(double newValue, juce::NotificationType)
 {
-    searchBoxWidth->setSliderValue(newValue, notification);
-}
-
-int LfpLatencySpectrogramPanel::getImageHeight() const
-{
-    return spectrogram->getImageHeight();
+    cachedSearchBoxWidth = newValue;
 }
 
 void LfpLatencySpectrogramPanel::spikeIndicatorTrue(bool spikeFound)
 {
-    if (spikeFound == true)
-        spikeIndicator->setColour(Label::ColourIds::textColourId, Colours::green);
-    else if (spikeFound == false)
-        spikeIndicator->setColour(Label::ColourIds::textColourId, Colours::grey);
+    hasActiveOrTrackedSpike = spikeFound;
+    hasSpikeTrial = spikeFound;
+    lastSpikeHit = spikeFound;
+    repaint();
+}
+
+int LfpLatencySpectrogramPanel::getImageHeight() const
+{
+    return spectrogram ? spectrogram->getImageHeight() : SPECTROGRAM_HEIGHT;
 }
 
 int LfpLatencySpectrogramPanel::getImageWidth() const
 {
-    return spectrogram->getImageWidth();
+    return spectrogram ? spectrogram->getImageWidth() : SPECTROGRAM_WIDTH;
 }

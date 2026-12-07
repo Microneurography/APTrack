@@ -28,24 +28,41 @@
 #define LFPLATENCYSPECTROGRAMCONTROLPANEL_H
 
 #include <EditorHeaders.h>
+#include <functional>
 #include <memory>
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
 #include "LfpLatencyElements.h"
 
 class LfpLatencyProcessorVisualizerContentComponent;
-class LfpLatencyLabelTextEditor;
-class LfpLatencyLabelSlider;
 class LfpLatencyLabelHorizontalSlider;
-class LfpLatencyLabelSliderNoTextBox;
 
-class LfpLatencySpectrogramControlPanel : public Component
+class LfpLatencySpectrogramControlPanel : public Component,
+                                          public Slider::Listener,
+                                          public TextEditor::Listener,
+                                          public ComboBox::Listener
 {
 public:
     LfpLatencySpectrogramControlPanel(LfpLatencyProcessorVisualizerContentComponent *content);
+    ~LfpLatencySpectrogramControlPanel() override;
 
+    void paint(Graphics &g) override;
     void resized() override;
 
+    void sliderValueChanged(Slider *sliderThatWasMoved) override;
+    void sliderDragStarted(Slider *slider) override;
+    void sliderDragEnded(Slider *slider) override;
+
+    void textEditorTextChanged(TextEditor &editor) override;
+    void textEditorReturnKeyPressed(TextEditor &editor) override;
+    void textEditorEscapeKeyPressed(TextEditor &editor) override;
+    void textEditorFocusLost(TextEditor &editor) override;
+
+    void comboBoxChanged(ComboBox *comboBoxThatHasChanged) override;
+
+    void setSampleRate(double sampleRateHz);
+
     void setImageThresholdRange(double newMinimum, double newMaximum, double newInterval = 0);
+    void setSelectedScalePreset(double maxRangeUv, juce::NotificationType notification = juce::dontSendNotification);
     void setHighImageThresholdText(const String &newText);
     void setDetectionThresholdText(const String &newText);
     void setLowImageThresholdText(const String &newText);
@@ -71,19 +88,63 @@ public:
     void setDetectionThresholdValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     void setSearchBoxWidthValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
 
+    std::function<void(int startingSample)> onStartingSampleChanged;
+    std::function<void(int subsamplesPerWindow)> onSubsamplesPerWindowChanged;
+    std::function<void(int searchBoxWidth)> onSearchBoxWidthChanged;
+    std::function<void(float low, float det, float high)> onThresholdsEdited;
+    std::function<void(double maxRangeUv)> onScalePresetChanged;
+    std::function<void()> onInteractionFinished;
+
 private:
-    std::unique_ptr<GroupComponent> outline;
+    static int getMaxStartingSample();
+    static int getMaxSubsamplesPerWindow();
+    static constexpr int kMinSearchBoxWidthSamples = 1;
+    static constexpr int kMaxSearchBoxWidthSamples = 1000;
+
+    double startingSampleToMs(int samples) const;
+    int msToStartingSample(double ms) const;
+    double subsamplesToMs(int spw) const;
+    int msToSubsamples(double ms) const;
+    double searchBoxWidthToMs(int halfSamples) const;
+    int msToSearchBoxWidth(double ms) const;
+
+    void updateTimeSliderRanges(juce::NotificationType notification);
+    void syncThresholdEditsFromSlider(bool forceUpdate = false);
+    void syncRangeComboBoxFromSlider();
+    void commitThresholdEdit(TextEditor &editor);
+    static String stripUvSuffix(const String &text);
+
+    double sampleRateHz = 30000.0;
+    int cachedStartingSample = 0;
+    int cachedSubsamplesPerWindow = 60;
+    int cachedSearchBoxWidth = 3;
+
+    bool isUpdatingThresholdEdits = false;
+    bool suppressInteractionFinished = false;
+    Slider *activeDragSlider = nullptr;
+    TextEditor *dirtyThresholdEditor = nullptr;
+
+    Rectangle<int> leftCardBounds;
+    Rectangle<int> rightCardBounds;
+
+    std::unique_ptr<Label> startingSampleLabel;
+    std::unique_ptr<Slider> startingSampleSlider;
+    std::unique_ptr<Label> subsamplesPerWindowLabel;
+    std::unique_ptr<Slider> subsamplesPerWindowSlider;
+    std::unique_ptr<Label> searchBoxWidthLabel;
+    std::unique_ptr<Slider> searchBoxWidthSlider;
+
+    std::unique_ptr<Label> lowHeaderLabel;
+    std::unique_ptr<Label> detHeaderLabel;
+    std::unique_ptr<Label> highHeaderLabel;
+    std::unique_ptr<Label> rangeHeaderLabel;
+
+    std::unique_ptr<TextEditor> lowEdit;
+    std::unique_ptr<TextEditor> detEdit;
+    std::unique_ptr<TextEditor> highEdit;
+    std::unique_ptr<ComboBox> rangeComboBox;
 
     std::unique_ptr<LfpLatencyLabelHorizontalSlider> imageThreshold;
-
-    std::unique_ptr<LfpLatencyLabelTextEditor> highImageThreshold;
-    std::unique_ptr<LfpLatencyLabelTextEditor> detectionThreshold;
-    std::unique_ptr<LfpLatencyLabelTextEditor> lowImageThreshold;
-
-    std::unique_ptr<LfpLatencyLabelSlider> subsamplesPerWindowSlider;
-    std::unique_ptr<LfpLatencyLabelSlider> startingSampleSlider;
-    std::unique_ptr<LfpLatencyLabelSlider> conductionDistanceSlider;
-    std::unique_ptr<LfpLatencyLabelSliderNoTextBox> searchBoxWidthSlider;
 };
 
 #endif

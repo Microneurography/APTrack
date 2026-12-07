@@ -116,6 +116,29 @@ struct SpikeGroupSnapshot
     int recentTrials = 0;
 };
 
+struct SpikeTrajectoryPoint
+{
+    int trackAge = 0; // 0 = currentTrack, 1 = previous, etc.
+    int sampleLatency = 0;
+};
+
+struct SpikeGroupOverlay
+{
+    int groupIndex = 0;
+    SpikeInfo templateSpike{};
+    bool isActive = false;
+    bool isTracking = false;
+    bool hasLastTrial = false;
+    bool lastTrialHit = false;
+    std::vector<SpikeTrajectoryPoint> recentPoints;
+};
+
+struct SpikeExportRow
+{
+    int groupIndex = 0;
+    SpikeInfo info{};
+};
+
 class LfpLatencyProcessor : public GenericProcessor
 
 {
@@ -214,6 +237,11 @@ public:
 
     bool getSpikeGroupSnapshot(int i, SpikeGroupSnapshot &out);
     int getSpikeGroupCount();
+    uint32_t getCurrentTrack() const;
+    int getPublishedCurrentSample() const;
+    std::vector<SpikeGroupOverlay> getSpikeGroupOverlays(int maxTrackAge);
+    float getPeakInWindow(int trackAge, int centerSample, int halfWindow);
+    std::vector<SpikeExportRow> getAllSpikeHistoryForExport();
     int getSelectedSpike();
     void setSelectedSpike(int i);
     void setSelectedSpikeLocation(int loc);
@@ -237,6 +265,8 @@ public:
 private:
     friend class ppController;
     float stimulusVoltage = 0.0f;
+
+    std::atomic<int> publishedCurrentSample{0};
 
     std::atomic<float> trackingIncreaseRate{0.01f};
     std::atomic<float> trackingDecreaseRate{0.01f};

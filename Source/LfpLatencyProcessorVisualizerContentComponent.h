@@ -62,8 +62,12 @@ public:
     bool keyPressed(const KeyPress &k) override;
     void mouseWheelMove(const MouseEvent &e, const MouseWheelDetails &wheel) override;
 
-    int getSearchBoxSampleLocation();
+    int getSearchBoxSampleLocation() const;
     void setSearchBoxSampleLocation(int x);
+    int getSearchBoxWidth() const;
+    double getSampleRate() const;
+    void setSampleRate(double sr);
+    void exportSpikeHistoryToCsv();
 
     int getStartingSample() const;
     bool getExtendedColorScale() const;
@@ -93,23 +97,17 @@ private:
     float highImageThreshold = 80.0f;
     int colorStyle = 1;
 
-    int draw_imageHeight = 0;
-    int draw_rightHandEdge = 0;
-
     // SearchBoxParams
     int searchBoxLocation = 150;
     int searchBoxWidth = 100;
 
-    bool spikeDetected = false;
-    bool newSpikeDetected = false;
     bool extendedColorScale = false;
     float detectionThreshold = 20.0f;
     int subsamplesPerWindow = 60;
     int startingSample = 0;
 
-    float bitBolts = 0.0f;
+    double currentSampleRate = 30000.0;
     float conductionDistance = 100.0f;
-    int absPos = 0;
     int stimuli = 4;
 
     static constexpr float kHighVoltageWarningThreshold = 4.0f;
@@ -153,13 +151,8 @@ private:
     ScopedPointer<ToggleButton> extendedColorScaleToggleButton;
     ScopedPointer<Label> extendedColorScaleToggleButtonLabel;
 
-    ScopedPointer<Label> cmLabel;
-
     // Stimulus control
     ScopedPointer<ppControllerVisualizer> ppControllerComponent;
-
-    ScopedPointer<TextEditor> textBox1;
-    ScopedPointer<TextEditor> textBox2;
 
     ScopedPointer<ComboBox> triggerChannelComboBox;
     ScopedPointer<Label> triggerChannelComboBoxLabel;
@@ -171,6 +164,7 @@ private:
 
     ScopedPointer<TableListBox> spikeTracker;
     ScopedPointer<TextButton> addNewSpikeButton;
+    std::unique_ptr<TextButton> exportCsvButton;
 
     ScopedPointer<Slider> stimuliNumberSlider;
     ScopedPointer<TextEditor> stimuliNumber;

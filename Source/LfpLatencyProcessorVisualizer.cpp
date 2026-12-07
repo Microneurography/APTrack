@@ -25,6 +25,7 @@
 
 #include "LfpLatencyProcessorVisualizer.h"
 #include "LfpLatencyProcessor.h"
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -168,19 +169,13 @@ void LfpLatencyProcessorVisualizer::timerCallback()
     content.trackSpike_DecreaseRate_Slider->setValue(processor->getTrackingDecreaseRate(), juce::NotificationType::dontSendNotification);
     content.trackSpike_IncreaseRate_Slider->setValue(processor->getTrackingIncreaseRate(), juce::NotificationType::dontSendNotification);
 
-    // Update spectrogram image
-    updateSpectrogram();
-    content.spikeTracker->updateContent();
-
-    std::ostringstream ss_ms_latency;
     float sampleRate = 30000.0f;
     auto streams = processor->getDataStreams();
     if (!streams.isEmpty() && streams[0]->getSampleRate() > 0.0f)
     {
         sampleRate = streams[0]->getSampleRate();
     }
-    ss_ms_latency << std::fixed << std::setprecision(2) << (content.getSearchBoxSampleLocation() * 1000.0f) / sampleRate;
-    content.rightMiddlePanel->setROISpikeLatencyText(ss_ms_latency.str());
+    content.setSampleRate(static_cast<double>(sampleRate));
 
     const int selectedIdx = processor->getSelectedSpike();
     if (selectedIdx >= 0)
@@ -189,16 +184,55 @@ void LfpLatencyProcessorVisualizer::timerCallback()
         if (processor->getSpikeGroupSnapshot(selectedIdx, snapshot))
         {
             content.setSearchBoxSampleLocation(snapshot.templateSpike.spikeSampleLatency);
+            content.searchBoxWidth = std::clamp(snapshot.templateSpike.windowSize, 1, 1000);
             content.spectrogramControlPanel->setSearchBoxWidthValue(snapshot.templateSpike.windowSize, juce::dontSendNotification);
+            content.detectionThreshold = snapshot.templateSpike.threshold;
             content.spectrogramControlPanel->setDetectionThresholdValue(snapshot.templateSpike.threshold, juce::dontSendNotification);
         }
     }
 
+    // Update spectrogram image
+    updateSpectrogram();
+    content.spikeTracker->updateContent();
+
+    std::ostringstream ss_ms_latency;
+    ss_ms_latency << std::fixed << std::setprecision(2) << (content.getSearchBoxSampleLocation() * 1000.0f) / sampleRate;
+    content.rightMiddlePanel->setROISpikeLatencyText(ss_ms_latency.str());
+
+    const float roiPeak = processor->getPeakInWindow(0, content.getSearchBoxSampleLocation(), content.getSearchBoxWidth());
+    content.rightMiddlePanel->setROISpikeMagnitudeText(roiPeak >= 0.0f ? String(roiPeak, 1).toStdString() : "--");
+
     if (processor->checkEventReceived())
     {
         processor->resetEventFlag();
+        content.spectrogramPanel->notifyTriggerReceived(processor->getCurrentTrack());
         content.spikeTracker->visibilityChanged();
     }
+
+    int targetIdx = selectedIdx;
+    if (targetIdx < 0)
+    {
+        targetIdx = processor->getTrackingSpike();
+    }
+
+    bool hasTarget = false;
+    bool hasTrial = false;
+    bool lastHit = false;
+    if (targetIdx >= 0)
+    {
+        const auto overlays = processor->getSpikeGroupOverlays(1);
+        for (const auto &ov : overlays)
+        {
+            if (ov.groupIndex == targetIdx)
+            {
+                hasTarget = true;
+                hasTrial = ov.hasLastTrial;
+                lastHit = ov.lastTrialHit;
+                break;
+            }
+        }
+    }
+    content.spectrogramPanel->setSpikeStatus(hasTarget, hasTrial, lastHit);
 
     refresh();
 }

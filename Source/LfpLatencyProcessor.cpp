@@ -183,6 +183,103 @@ int LfpLatencyProcessor::getSpikeGroupCount()
     return static_cast<int>(spikeGroups.size());
 }
 
+uint32_t LfpLatencyProcessor::getCurrentTrack() const
+{
+    return currentTrack.load(std::memory_order_acquire);
+}
+
+int LfpLatencyProcessor::getPublishedCurrentSample() const
+{
+    return publishedCurrentSample.load(std::memory_order_acquire);
+}
+
+std::vector<SpikeGroupOverlay> LfpLatencyProcessor::getSpikeGroupOverlays(int maxTrackAge)
+{
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+
+    std::vector<SpikeGroupOverlay> overlays;
+    overlays.reserve(spikeGroups.size());
+
+    for (size_t idx = 0; idx < spikeGroups.size(); ++idx)
+    {
+        const auto &sg = spikeGroups[idx];
+        SpikeGroupOverlay overlay;
+        overlay.groupIndex = static_cast<int>(idx);
+        overlay.templateSpike = sg.templateSpike;
+        overlay.isActive = sg.isActive;
+        overlay.isTracking = sg.isTracking;
+        overlay.hasLastTrial = !sg.recentHistory.empty();
+        overlay.lastTrialHit = sg.recentHistory.empty() ? false : sg.recentHistory.back().detected;
+
+        if (ct > 0 && maxTrackAge > 0)
+        {
+            for (auto it = sg.spikeHistory.rbegin(); it != sg.spikeHistory.rend(); ++it)
+            {
+                if (it->trackIndex < 0)
+                {
+                    break;
+                }
+                const uint32_t ti = static_cast<uint32_t>(it->trackIndex);
+                if (ti > ct)
+                {
+                    continue;
+                }
+                const uint32_t age = ct - ti;
+                if (age >= static_cast<uint32_t>(maxTrackAge))
+                {
+                    break;
+                }
+                overlay.recentPoints.push_back({static_cast<int>(age), it->spikeSampleLatency});
+            }
+        }
+
+        overlays.push_back(std::move(overlay));
+    }
+
+    return overlays;
+}
+
+float LfpLatencyProcessor::getPeakInWindow(int trackAge, int centerSample, int halfWindow)
+{
+    if (currentTrack.load(std::memory_order_acquire) == 0)
+    {
+        return -1.0f;
+    }
+
+    const float *row = getdataCacheRow(trackAge);
+    if (row == nullptr)
+    {
+        return -1.0f;
+    }
+
+    const int hw = std::max(1, halfWindow);
+    const int winStart = std::clamp(centerSample - hw, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+    const int winEnd = std::clamp(centerSample + hw, winStart + 1, DATA_CACHE_SIZE_SAMPLES);
+    return *std::max_element(row + winStart, row + winEnd);
+}
+
+std::vector<SpikeExportRow> LfpLatencyProcessor::getAllSpikeHistoryForExport()
+{
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    std::vector<SpikeExportRow> rows;
+    size_t total = 0;
+    for (const auto &sg : spikeGroups)
+    {
+        total += sg.spikeHistory.size();
+    }
+    rows.reserve(total);
+
+    for (size_t idx = 0; idx < spikeGroups.size(); ++idx)
+    {
+        for (const auto &sp : spikeGroups[idx].spikeHistory)
+        {
+            rows.push_back({static_cast<int>(idx), sp});
+        }
+    }
+    return rows;
+}
+
 int LfpLatencyProcessor::getSelectedSpike()
 {
     const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
@@ -472,6 +569,8 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
             currentSample++;
         }
     }
+
+    publishedCurrentSample.store(currentSample, std::memory_order_release);
 
     trackSpikes(ct);
     trackThreshold();

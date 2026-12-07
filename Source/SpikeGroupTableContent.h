@@ -27,6 +27,7 @@
 #include <EditorHeaders.h>
 #include <functional>
 #include "LfpLatencyProcessor.h"
+#include "APTrackColours.h"
 
 class LfpLatencyProcessor;
 
@@ -45,7 +46,6 @@ public:
         delete_button = 7,
         pct50stimulus = 8
     };
-    const juce::Colour colorWheel[4] = {Colours::lightsteelblue, Colours::lightskyblue, Colours::darkgreen, Colours::orange};
     SpikeGroupTableContent(LfpLatencyProcessor *processor);
     ~SpikeGroupTableContent();
 

@@ -23,6 +23,7 @@
 
 */
 #include "SpikeGroupTableContent.h"
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -45,35 +46,33 @@ void SpikeGroupTableContent::setOnTableChanged(std::function<void()> callback)
     onTableChanged = std::move(callback);
 }
 
-void SpikeGroupTableContent::paintCell(Graphics &g, int rowNumber, int columnId, int width, int height, bool rowIsSelected)
+void SpikeGroupTableContent::paintCell(Graphics &g, int rowNumber, int columnId, int width, int height, bool /*rowIsSelected*/)
 {
-    g.setColour(Colours::black);
-    Font font(FontOptions(12.0f));
-    g.setFont(font);
-
     if (columnId == Columns::spike_id_info)
     {
-        auto text = std::to_string(rowNumber + 1);
-        g.drawText(text, 2, 0, width - 4, height, juce::Justification::centredLeft, true);
-    }
+        g.setColour(getSpikeGroupColour(rowNumber));
+        g.fillEllipse(5.0f, static_cast<float>(height - 8) / 2.0f, 8.0f, 8.0f);
 
-    g.setColour(Colours::transparentWhite);
-    g.fillRect(width - 1, 0, 1, height);
+        g.setColour(juce::Colour(0xffe8ecf2));
+        g.setFont(juce::Font(juce::FontOptions(12.0f)));
+        auto text = std::to_string(rowNumber + 1);
+        g.drawText(text, 17, 0, std::max(0, width - 19), height, juce::Justification::centredLeft, true);
+    }
 }
 
 void SpikeGroupTableContent::paintRowBackground(Graphics &g, int rowNumber, int width, int height, bool rowIsSelected)
 {
+    g.fillAll((rowNumber % 2 == 0) ? juce::Colour(0xff2e323a) : juce::Colour(0xff353a44));
     if (rowIsSelected)
     {
-        g.fillAll(colorWheel[rowNumber % 4]);
+        g.fillAll(getSpikeGroupColour(rowNumber).withAlpha(0.22f));
     }
-    else
-    {
-        g.fillAll(Colours::lightgrey);
-    }
+
+    g.setColour(juce::Colour(0xff23262d));
+    g.fillRect(0, height - 1, width, 1);
 }
 
-Component *SpikeGroupTableContent::refreshComponentForCell(int rowNumber, int columnId, bool rowIsSelected, Component *existingComponentToUpdate)
+Component *SpikeGroupTableContent::refreshComponentForCell(int rowNumber, int columnId, bool /*rowIsSelected*/, Component *existingComponentToUpdate)
 {
     if (processor != nullptr && rowNumber >= 0 && rowNumber < getNumRows())
     {
@@ -148,7 +147,8 @@ Component *SpikeGroupTableContent::refreshComponentForCell(int rowNumber, int co
             }
             else
             {
-                label->setText(std::to_string((100 * snapshot.recentHits) / snapshot.recentTrials), juce::NotificationType::dontSendNotification);
+                label->setText(std::to_string((100 * snapshot.recentHits) / snapshot.recentTrials) + "% (" + std::to_string(snapshot.recentHits) + "/" + std::to_string(snapshot.recentTrials) + ")",
+                               juce::NotificationType::dontSendNotification);
             }
             return label;
         }
@@ -174,7 +174,7 @@ Component *SpikeGroupTableContent::refreshComponentForCell(int rowNumber, int co
             if (snapshot.stimulusVoltage50pct != -1.0f)
             {
                 std::ostringstream ss_threshold;
-                ss_threshold << std::fixed << std::setprecision(2) << snapshot.stimulusVoltage50pct << " mA";
+                ss_threshold << std::fixed << std::setprecision(2) << snapshot.stimulusVoltage50pct << " V";
                 label->setText(ss_threshold.str(), juce::NotificationType::dontSendNotification);
             }
             else
@@ -195,7 +195,8 @@ void SpikeGroupTableContent::buttonClicked(juce::Button *button)
 SpikeGroupTableContent::UpdatingTextColumnComponent::UpdatingTextColumnComponent(SpikeGroupTableContent &tcon, int /*rowNumber*/, int /*columnNumber*/)
     : owner(tcon)
 {
-    setColour(juce::Label::textColourId, juce::Colours::black);
+    setColour(juce::Label::textColourId, juce::Colour(0xffe8ecf2));
+    setFont(juce::Font(juce::FontOptions(12.0f)));
 }
 
 SpikeGroupTableContent::UpdatingTextColumnComponent::~UpdatingTextColumnComponent()
@@ -241,8 +242,9 @@ SpikeGroupTableContent::SelectableColumnComponent::~SelectableColumnComponent()
 SpikeGroupTableContent::DeleteComponent::DeleteComponent(SpikeGroupTableContent &tcon, int spikeID, LfpLatencyProcessor *processor)
     : juce::TextButton("X"), owner(tcon), processor(processor), spikeID(spikeID)
 {
-    setColour(TextButton::ColourIds::buttonColourId, Colours::white);
-    setColour(TextButton::ColourIds::textColourOffId, Colours::black);
+    setColour(TextButton::ColourIds::buttonColourId, juce::Colour(0xff4a3337));
+    setColour(TextButton::ColourIds::textColourOffId, juce::Colour(0xffffb4ab));
+    setTooltip("Delete spike group");
     addListener(this);
 }
 
