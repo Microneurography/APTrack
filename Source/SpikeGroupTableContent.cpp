@@ -23,33 +23,38 @@
 
 */
 #include "SpikeGroupTableContent.h"
+#include <iomanip>
+#include <sstream>
 
 int SpikeGroupTableContent::getNumRows()
 {
-    return this->processor->getSpikeGroupCount();
+    return this->processor ? this->processor->getSpikeGroupCount() : 0;
 }
 
 SpikeGroupTableContent::SpikeGroupTableContent(LfpLatencyProcessor *processor)
+    : processor(processor)
 {
-    this->processor = processor;
 }
 
 SpikeGroupTableContent::~SpikeGroupTableContent()
 {
 }
-// void SpikeGroupTableContent::ButtonListener::buttonClicked (Button* button){};
+
+void SpikeGroupTableContent::setOnTableChanged(std::function<void()> callback)
+{
+    onTableChanged = std::move(callback);
+}
+
 void SpikeGroupTableContent::paintCell(Graphics &g, int rowNumber, int columnId, int width, int height, bool rowIsSelected)
 {
-
-    g.setColour(Colours::black); // [5]
+    g.setColour(Colours::black);
     Font font(FontOptions(12.0f));
     g.setFont(font);
 
     if (columnId == Columns::spike_id_info)
     {
-        auto text = std::to_string(rowNumber + 1); // #TODO this should get ID from spikeGroup
-
-        g.drawText(text, 2, 0, width - 4, height, juce::Justification::centredLeft, true); // [6]
+        auto text = std::to_string(rowNumber + 1);
+        g.drawText(text, 2, 0, width - 4, height, juce::Justification::centredLeft, true);
     }
 
     g.setColour(Colours::transparentWhite);
@@ -58,7 +63,6 @@ void SpikeGroupTableContent::paintCell(Graphics &g, int rowNumber, int columnId,
 
 void SpikeGroupTableContent::paintRowBackground(Graphics &g, int rowNumber, int width, int height, bool rowIsSelected)
 {
-
     if (rowIsSelected)
     {
         g.fillAll(colorWheel[rowNumber % 4]);
@@ -71,109 +75,115 @@ void SpikeGroupTableContent::paintRowBackground(Graphics &g, int rowNumber, int 
 
 Component *SpikeGroupTableContent::refreshComponentForCell(int rowNumber, int columnId, bool rowIsSelected, Component *existingComponentToUpdate)
 {
-    if (rowNumber < getNumRows())
+    if (processor != nullptr && rowNumber >= 0 && rowNumber < getNumRows())
     {
-        auto spikeGroup = processor->getSpikeGroup(rowNumber);
-        ;
+        SpikeGroupSnapshot snapshot;
+        if (!processor->getSpikeGroupSnapshot(rowNumber, snapshot))
+        {
+            return nullptr;
+        }
+
         if (columnId == Columns::delete_button)
         {
-            auto *deleteButton = static_cast<DeleteComponent *>(existingComponentToUpdate);
-
+            auto *deleteButton = dynamic_cast<DeleteComponent *>(existingComponentToUpdate);
             if (deleteButton == nullptr)
             {
-                deleteButton = new DeleteComponent(*this);
+                deleteButton = new DeleteComponent(*this, rowNumber, processor);
             }
+            deleteButton->setSpikeID(rowNumber);
             return deleteButton;
         }
         if (columnId == Columns::track_spike_button)
         {
-            auto *selectionBox = static_cast<SelectableColumnComponent *>(existingComponentToUpdate);
-
+            auto *selectionBox = dynamic_cast<SelectableColumnComponent *>(existingComponentToUpdate);
             if (selectionBox == nullptr)
             {
                 selectionBox = new SelectableColumnComponent(*this, rowNumber, SpikeGroupTableContent::SelectableColumnComponent::Action::ACTIVATE_SPIKE, processor);
             }
             selectionBox->setSpikeID(rowNumber);
-            selectionBox->setToggleState(spikeGroup->isActive, juce::NotificationType::dontSendNotification);
+            selectionBox->setToggleState(snapshot.isActive, juce::NotificationType::dontSendNotification);
             return selectionBox;
         }
         if (columnId == Columns::threshold_spike_button)
         {
-            auto *selectionBox = static_cast<SelectableColumnComponent *>(existingComponentToUpdate);
+            auto *selectionBox = dynamic_cast<SelectableColumnComponent *>(existingComponentToUpdate);
             if (selectionBox == nullptr)
             {
                 selectionBox = new SelectableColumnComponent(*this, rowNumber, SpikeGroupTableContent::SelectableColumnComponent::Action::TRACK_SPIKE, processor);
             }
             selectionBox->setSpikeID(rowNumber);
-            selectionBox->setToggleState(spikeGroup->isTracking, juce::NotificationType::dontSendNotification);
+            selectionBox->setToggleState(snapshot.isTracking, juce::NotificationType::dontSendNotification);
             return selectionBox;
         }
         if (columnId == Columns::location_info)
         {
             auto *label = dynamic_cast<UpdatingTextColumnComponent *>(existingComponentToUpdate);
-
             if (label == nullptr)
             {
                 label = new UpdatingTextColumnComponent(*this, rowNumber, columnId);
             }
-            std::ostringstream ss_ms_latency;
 
-            ss_ms_latency << std::fixed << std::setprecision(2) << (spikeGroup->templateSpike.spikeSampleLatency * 1000) / this->processor->getSampleRate(0);
+            double sampleRate = 30000.0;
+            auto streams = this->processor->getDataStreams();
+            if (!streams.isEmpty() && streams[0]->getSampleRate() > 0.0f)
+            {
+                sampleRate = streams[0]->getSampleRate();
+            }
+
+            std::ostringstream ss_ms_latency;
+            ss_ms_latency << std::fixed << std::setprecision(2) << (snapshot.templateSpike.spikeSampleLatency * 1000.0) / sampleRate;
             label->setText(ss_ms_latency.str() + "ms", juce::NotificationType::dontSendNotification);
-            label->repaint();
             return label;
         }
         if (columnId == Columns::firing_probability_info)
         {
             auto *label = dynamic_cast<UpdatingTextColumnComponent *>(existingComponentToUpdate);
-
             if (label == nullptr)
             {
                 label = new UpdatingTextColumnComponent(*this, rowNumber, columnId);
             }
-            label->setText(std::to_string(100 * std::count(spikeGroup->recentHistory.begin(), spikeGroup->recentHistory.end(), true) / spikeGroup->recentHistory.size()), juce::NotificationType::dontSendNotification);
-            label->repaint();
-
+            if (snapshot.recentTrials == 0)
+            {
+                label->setText("-", juce::NotificationType::dontSendNotification);
+            }
+            else
+            {
+                label->setText(std::to_string((100 * snapshot.recentHits) / snapshot.recentTrials), juce::NotificationType::dontSendNotification);
+            }
             return label;
         }
         if (columnId == Columns::threshold_info)
         {
             auto *label = dynamic_cast<UpdatingTextColumnComponent *>(existingComponentToUpdate);
-
             if (label == nullptr)
             {
                 label = new UpdatingTextColumnComponent(*this, rowNumber, columnId);
             }
             std::ostringstream ss_threshold;
-            ss_threshold << std::fixed << std::setprecision(2) << spikeGroup->templateSpike.threshold;
+            ss_threshold << std::fixed << std::setprecision(2) << snapshot.templateSpike.threshold;
             label->setText(ss_threshold.str(), juce::NotificationType::dontSendNotification);
-            label->repaint();
-
             return label;
         }
         if (columnId == Columns::pct50stimulus)
         {
             auto *label = dynamic_cast<UpdatingTextColumnComponent *>(existingComponentToUpdate);
-
             if (label == nullptr)
             {
                 label = new UpdatingTextColumnComponent(*this, rowNumber, columnId);
             }
-            if (spikeGroup->stimulusVoltage50pct != -1)
+            if (snapshot.stimulusVoltage50pct != -1.0f)
             {
                 std::ostringstream ss_threshold;
-                ss_threshold << std::fixed << std::setprecision(2) << spikeGroup->stimulusVoltage50pct << " mA";
+                ss_threshold << std::fixed << std::setprecision(2) << snapshot.stimulusVoltage50pct << " mA";
                 label->setText(ss_threshold.str(), juce::NotificationType::dontSendNotification);
             }
             else
             {
                 label->setText("...", juce::NotificationType::dontSendNotification);
             }
-            label->repaint();
             return label;
         }
     }
-    // jassert(existingComponentToUpdate == nullptr);
     return nullptr;
 }
 
@@ -181,54 +191,79 @@ void SpikeGroupTableContent::buttonClicked(juce::Button *button)
 {
     button->getToggleState();
 }
-SpikeGroupTableContent::UpdatingTextColumnComponent::UpdatingTextColumnComponent(SpikeGroupTableContent &tcon, int rowNumber, int columnNumber) : owner(tcon)
+
+SpikeGroupTableContent::UpdatingTextColumnComponent::UpdatingTextColumnComponent(SpikeGroupTableContent &tcon, int /*rowNumber*/, int /*columnNumber*/)
+    : owner(tcon)
 {
-    addAndMakeVisible(value = new juce::Label("_"));
+    setColour(juce::Label::textColourId, juce::Colours::black);
 }
 
 SpikeGroupTableContent::UpdatingTextColumnComponent::~UpdatingTextColumnComponent()
 {
-    value = nullptr;
 }
 
-SpikeGroupTableContent::SelectableColumnComponent::SelectableColumnComponent(SpikeGroupTableContent &tcon, int spikeID, Action action, LfpLatencyProcessor *processor) : owner(tcon), spikeID(spikeID), action(action)
+SpikeGroupTableContent::SelectableColumnComponent::SelectableColumnComponent(SpikeGroupTableContent &tcon, int spikeID, Action action, LfpLatencyProcessor *processor)
+    : processor(processor), owner(tcon), spikeID(spikeID), action(action)
 {
-    this->processor = processor;
-    addAndMakeVisible(toggleButton = new ToggleButton);
     this->addListener(this);
-    // toggleButton->addListener(this);
 }
+
 void SpikeGroupTableContent::SelectableColumnComponent::buttonClicked(juce::Button *b)
 {
     auto newSpikeID = -1;
     if (b->getToggleState())
         newSpikeID = spikeID;
 
-    if (action == Action::ACTIVATE_SPIKE)
-        processor->setSelectedSpike(newSpikeID);
-    else if (action == Action::TRACK_SPIKE)
-        processor->setTrackingSpike(newSpikeID);
-}
-void SpikeGroupTableContent::SelectableColumnComponent::setSpikeID(int spikeID)
-{
-    this->spikeID = spikeID;
-}
-SpikeGroupTableContent::SelectableColumnComponent::~SelectableColumnComponent()
-{
-    toggleButton = nullptr;
+    if (processor != nullptr)
+    {
+        if (action == Action::ACTIVATE_SPIKE)
+            processor->setSelectedSpike(newSpikeID);
+        else if (action == Action::TRACK_SPIKE)
+            processor->setTrackingSpike(newSpikeID);
+    }
+
+    if (owner.onTableChanged)
+    {
+        owner.onTableChanged();
+    }
 }
 
-SpikeGroupTableContent::DeleteComponent::DeleteComponent(SpikeGroupTableContent &tcon) : owner(tcon)
+void SpikeGroupTableContent::SelectableColumnComponent::setSpikeID(int id)
 {
-    addAndMakeVisible(del = new TextButton);
-    del->setColour(TextButton::ColourIds::buttonColourId, Colours::white);
+    this->spikeID = id;
+}
+
+SpikeGroupTableContent::SelectableColumnComponent::~SelectableColumnComponent()
+{
+    this->removeListener(this);
+}
+
+SpikeGroupTableContent::DeleteComponent::DeleteComponent(SpikeGroupTableContent &tcon, int spikeID, LfpLatencyProcessor *processor)
+    : juce::TextButton("X"), owner(tcon), processor(processor), spikeID(spikeID)
+{
+    setColour(TextButton::ColourIds::buttonColourId, Colours::white);
+    setColour(TextButton::ColourIds::textColourOffId, Colours::black);
+    addListener(this);
 }
 
 SpikeGroupTableContent::DeleteComponent::~DeleteComponent()
 {
-    del = nullptr;
+    removeListener(this);
 }
-// void SpikeGroupTableContent::DeleteComponent::buttonClicked(juce::Button *b){
 
-// 	processor->removeSpikeGroup(spikeID);
-// }
+void SpikeGroupTableContent::DeleteComponent::setSpikeID(int id)
+{
+    this->spikeID = id;
+}
+
+void SpikeGroupTableContent::DeleteComponent::buttonClicked(juce::Button *)
+{
+    if (processor != nullptr && spikeID >= 0)
+    {
+        processor->removeSpikeGroup(spikeID);
+        if (owner.onTableChanged)
+        {
+            owner.onTableChanged();
+        }
+    }
+}

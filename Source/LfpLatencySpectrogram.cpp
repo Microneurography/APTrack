@@ -26,11 +26,12 @@
 
 #include "LfpLatencySpectrogram.h"
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
+#include <algorithm>
 
 LfpLatencySpectrogram::LfpLatencySpectrogram(int imageWidth, int imageHeight)
-    : image(Image::RGB, imageWidth, imageHeight, true), bmap(tracksAmount, vector<float>(DATA_CACHE_SIZE_SAMPLES))
+    : image(Image::RGB, imageWidth, imageHeight, true),
+      bmap(tracksAmount, std::vector<float>(static_cast<size_t>(std::max(1, imageHeight)), 0.0f))
 {
-    // Paint image
     paintAll(Colours::yellowgreen);
 }
 
@@ -53,51 +54,17 @@ int LfpLatencySpectrogram::getImageWidth() const
     return image.getWidth();
 }
 
-// The comments here are ideas on how you could save the spectogram
-// I haven't made any comments in LfpLatencySpectogram.h, so if you do decide to implement it,
-// you will have to create all the variables yourself and handle delteing/deconstructing them.
-// You will also need to write LfpLatencySpectrogram::loadImage (It's commented below this function)
-// and make some changes in LfpLatencyProcessor::loadRecoveryData, I have added comments there for you.
-// I hope this is actually helpful, and I hope you have a nice day!
 void LfpLatencySpectrogram::paintAll(Colour colour)
 {
-    // dataXmlValue = new XmlElement("Data");
-    // int savingIndex = 0;
-    for (auto ii = 0; ii < getImageWidth(); ii++)
+    juce::Image::BitmapData bitmapData(image, juce::Image::BitmapData::writeOnly);
+    for (int ii = 0; ii < getImageWidth(); ii++)
     {
-        for (auto jj = 0; jj < getImageHeight(); jj++)
+        for (int jj = 0; jj < getImageHeight(); jj++)
         {
-            image.setPixelAt(ii, jj, colour);
-            //  dataXmlValue->setAttribute(savingIndex, colour); // I think you might need to convert savingIndex and Colour to a String, but you also may not
-            // savingIndex++;
+            bitmapData.setPixelColour(ii, jj, colour);
         }
     }
-    // LfpLatencyProcessor::saveRecoveryData(dataXmlValue);
-    std::cout << "finished paint" << std::endl;
-    // Alternatively, there is Image::BitmapData
-    // a class that allows you to easily retrieve a section
-    // of an image as raw pixel data so it can be read from/written to
-    // However, there are warnings in the docs that it should only be used if you know what you're doing
-    // And I rarely do.
 }
-
-// theorised function the index way
-/*
-const Image& LfpLatencySpectrogram::loadImage(std::vector newParametersAsVector) // I don't actually know if this is how you pass a vector
-{
-    // int loadingIndex = 0;
-    for (auto ii = 0; ii < getImageWidth(); ii++)
-    {
-        for (auto jj = 0; jj < getImageHeight(); jj++)
-        {
-            image.setPixelAt(ii, jj, colour);
-            //  xmlElementName->setAttribute(ii, jj, newParametersAsVector[loadingIndex]);
-            // loadingIndex++;
-        }
-    }
-    std::cout << "finished loading paint" << std::endl;
-}
-*/
 
 const Image &LfpLatencySpectrogram::getImage() const
 {
@@ -106,186 +73,169 @@ const Image &LfpLatencySpectrogram::getImage() const
 
 void LfpLatencySpectrogram::update(LfpLatencyProcessor &processor, const LfpLatencyProcessorVisualizerContentComponent &content)
 {
-    // TODO: Following comments beside variable represent it's original source in visualizer: field variable in class.
-    //       But most of them are not used in other places, so potentially some of them can be removed from the class definition.
-    int comboBoxSelectedId = content.getColorStyleComboBoxSelectedId();
+    const int comboBoxSelectedId = content.getColorStyleComboBoxSelectedId();
     int tracksAmount2 = tracksAmount;
     if (comboBoxSelectedId == 5)
     {
-        tracksAmount2 = max(tracksAmount2 / 2, 1);
+        tracksAmount2 = std::max(tracksAmount2 / 2, 1);
     }
 
-    int pixelsPerTrack = getImageWidth() / tracksAmount2; // LfpLatencyProcessorVisualizer.pixelsPerTrack = SPECTROGRAM_WIDTH / tracksAmount;
+    const int draw_imageHeight = getImageHeight();
+    const int draw_imageWidth = getImageWidth();
+    const int pixelsPerTrack = std::max(1, draw_imageWidth / tracksAmount2);
+    const int spw = std::max(1, content.getSubsamplesPerWindow());
+    const int startSample = std::clamp(content.getStartingSample(), 0, DATA_CACHE_SIZE_SAMPLES - 1);
+    const float lowThresh = content.getLowImageThreshold();
+    const float highThresh = std::max(lowThresh + 1e-4f, content.getHighImageThreshold());
 
-    for (int track = 0; track < tracksAmount2; track++)
     {
-        // Get image dimension
-        int draw_imageHeight = getImageHeight();                           // LfpLatencyProcessorVisualizer.draw_imageHeight;
-        int draw_rightHandEdge = getImageWidth() - track * pixelsPerTrack; // LfpLatencyProcessorVisualizer.draw_rightHandEdge;
-        int imageLinePoint = 0;
+        juce::Image::BitmapData bitmapData(image, juce::Image::BitmapData::writeOnly);
 
-        // Get data array
-        float *dataToPrint = processor.getdataCacheRow(track);
-
-        // Reset subsampling flags
-        int samplesAfterStimulus = content.getStartingSample(); // LfpLatencyProcessorVisualizer.samplesAfterStimulus = 0;
-        float lastWindowPeak = 0.0f;                            // LfpLatencyProcessorVisualizer.lastWindowPeak = 0.0f;
-        int windowSampleCount = 0;                              // LfpLatencyProcessorVisualizer.windowSampleCount = 0;
-        for (auto ii = content.getStartingSample(); ii < (DATA_CACHE_SIZE_SAMPLES); ii++)
+        for (int track = 0; track < tracksAmount2; track++)
         {
+            const int draw_rightHandEdge = draw_imageWidth - track * pixelsPerTrack;
+            int imageLinePoint = 0;
 
-            auto sample = dataToPrint[ii];
-
-            // If current sample is larger than previously stored peak, store sample as new peak
-            if (sample > lastWindowPeak)
+            float *dataToPrint = processor.getdataCacheRow(track);
+            if (dataToPrint == nullptr)
             {
-                lastWindowPeak = sample;
+                continue;
             }
 
-            // Increment window sample counter
-            ++windowSampleCount;
-
-            // If window is full, push window's peak into fifo
-            if (windowSampleCount >= content.getSubsamplesPerWindow()) // 76
+            float lastWindowPeak = 0.0f;
+            int windowSampleCount = 0;
+            for (int ii = startSample; ii < DATA_CACHE_SIZE_SAMPLES; ii++)
             {
+                const float sample = dataToPrint[ii];
 
-                // If fifo not full, store peak into fifo
-                if (imageLinePoint < getImageHeight())
+                if (sample > lastWindowPeak)
                 {
+                    lastWindowPeak = sample;
+                }
 
-                    float wLevel = (jmap(lastWindowPeak, content.getLowImageThreshold(), content.getHighImageThreshold(), 0.0f, 1.0f)); // LfpLatencyProcessorVisualizer.level;
-                    float bLevel = 1.0f - wLevel;
-                    bmap[track][imageLinePoint] = wLevel;
-                    int comboBoxSelectedId = content.getColorStyleComboBoxSelectedId();
-                    for (auto jj = 0; jj < pixelsPerTrack; jj++)
+                ++windowSampleCount;
+
+                if (windowSampleCount >= spw)
+                {
+                    if (imageLinePoint >= draw_imageHeight)
                     {
-                        int x = draw_rightHandEdge - jj - 1;           // x in [draw_rightHandEdge-pixelsPerTrack, ..., draw_rightHandEdge-1]
-                        int y = draw_imageHeight - imageLinePoint - 1; // y in [0, ..., getImageHeight]
-                        // Update spectrogram with selected color scheme
+                        break;
+                    }
+
+                    const float wLevel = std::clamp(jmap(lastWindowPeak, lowThresh, highThresh, 0.0f, 1.0f), 0.0f, 1.0f);
+                    const float bLevel = 1.0f - wLevel;
+                    bmap[track][imageLinePoint] = wLevel;
+
+                    for (int jj = 0; jj < pixelsPerTrack; jj++)
+                    {
+                        const int x = draw_rightHandEdge - jj - 1;
+                        const int y = draw_imageHeight - imageLinePoint - 1;
+                        if (x < 0 || x >= draw_imageWidth || y < 0 || y >= draw_imageHeight)
+                        {
+                            continue;
+                        }
                         switch (comboBoxSelectedId)
                         {
                         case 1:
-                            // WHOT
-                            drawHot(x, y, lastWindowPeak, content, wLevel);
+                            drawHot(bitmapData, x, y, lastWindowPeak, content, wLevel);
                             break;
                         case 2:
-                            // BHOT
-                            drawHot(x, y, lastWindowPeak, content, bLevel);
+                            drawHot(bitmapData, x, y, lastWindowPeak, content, bLevel);
                             break;
                         case 3:
-                            // WHOT, only grayscale
-                            drawHotGrayScale(x, y, wLevel);
+                            drawHotGrayScale(bitmapData, x, y, wLevel);
                             break;
                         case 4:
-                            // BHOT, only grayscale
-                            drawHotGrayScale(x, y, bLevel);
+                            drawHotGrayScale(bitmapData, x, y, bLevel);
                             break;
                         default:
                             break;
                         }
                     }
-                    // Go to next line
+
                     imageLinePoint++;
+                    lastWindowPeak = 0.0f;
+                    windowSampleCount = 0;
                 }
-                // Reset subsampling flags
-                lastWindowPeak = 0.0f;
-                windowSampleCount = 0;
             }
 
-            samplesAfterStimulus++;
+            // Clear any remaining unfilled top pixels for this track
+            while (imageLinePoint < draw_imageHeight)
+            {
+                bmap[track][imageLinePoint] = 0.0f;
+                const float clearLevel = (comboBoxSelectedId == 2 || comboBoxSelectedId == 4) ? 1.0f : 0.0f;
+                for (int jj = 0; jj < pixelsPerTrack; jj++)
+                {
+                    const int x = draw_rightHandEdge - jj - 1;
+                    const int y = draw_imageHeight - imageLinePoint - 1;
+                    if (x >= 0 && x < draw_imageWidth && y >= 0 && y < draw_imageHeight && comboBoxSelectedId != 5)
+                    {
+                        drawHotGrayScale(bitmapData, x, y, clearLevel);
+                    }
+                }
+                imageLinePoint++;
+            }
         }
     }
 
-    auto detectionThreshold_scaled = jmap(content.getDetectionThreshold(), content.getLowImageThreshold(), content.getHighImageThreshold(), 0.0f, 1.0f);
+    const float detectionThreshold_scaled = std::clamp(jmap(content.getDetectionThreshold(), lowThresh, highThresh, 0.0f, 1.0f), 0.0f, 1.0f);
     if (comboBoxSelectedId == 5)
     {
-
-        // draw lines instead
         juce::Graphics g(image);
         g.fillAll(juce::Colours::black);
-        g.setOpacity(1);
-        // g.setFillType(juce::FillType(juce::Colours::orange));
+        g.setOpacity(1.0f);
 
         for (int x = 0; x < tracksAmount2; x++)
         {
-            auto xOffset = getImageWidth() - ((x + 2) * pixelsPerTrack);
+            auto xOffset = draw_imageWidth - ((x + 2) * pixelsPerTrack);
             juce::Path path;
-            juce::Path highlightPath;
-            bool isHighlighting = false;
-            path.startNewSubPath(getImageWidth() - ((x + 2) * pixelsPerTrack), getImageHeight());
-            for (int y = 0; y < getImageHeight(); y++)
+            path.startNewSubPath(static_cast<float>(draw_imageWidth - ((x + 2) * pixelsPerTrack)), static_cast<float>(draw_imageHeight));
+            for (int y = 0; y < draw_imageHeight; y++)
             {
-                auto curX = xOffset + ((1 - bmap[x][y]) * (pixelsPerTrack));
-                auto curY = getImageHeight() - y;
+                auto curX = xOffset + ((1.0f - bmap[x][y]) * pixelsPerTrack);
+                auto curY = static_cast<float>(draw_imageHeight - y);
                 path.lineTo(curX, curY);
 
                 // highlight where threshold crossings occur
-                if ((bmap[x][y]) > detectionThreshold_scaled)
+                if (bmap[x][y] > detectionThreshold_scaled)
                 {
                     juce::Path p;
-                    p.startNewSubPath(getImageWidth() - ((x + 2) * pixelsPerTrack), curY);
-                    p.lineTo(getImageWidth() - ((x + 2 - 1) * pixelsPerTrack), curY);
+                    p.startNewSubPath(static_cast<float>(draw_imageWidth - ((x + 2) * pixelsPerTrack)), curY);
+                    p.lineTo(static_cast<float>(draw_imageWidth - ((x + 2 - 1) * pixelsPerTrack)), curY);
                     g.setColour(juce::Colours::red);
-                    g.strokePath(p, juce::PathStrokeType(0.5));
-                    if (!isHighlighting)
-                    {
-                        highlightPath.startNewSubPath(curX, curY);
-                        isHighlighting = true;
-                    }
-                    else
-                    {
-                        highlightPath.lineTo(curX, curY);
-                    }
-                }
-                else
-                {
-                    if (isHighlighting)
-                    {
-                        highlightPath.lineTo(curX, curY);
-                        isHighlighting = false;
-                    }
+                    g.strokePath(p, juce::PathStrokeType(0.5f));
                 }
             }
             g.setColour(juce::Colours::white);
-            g.strokePath(path, juce::PathStrokeType(0.5));
-            g.setColour(juce::Colours::red);
-            // g.strokePath(highlightPath, juce::PathStrokeType(0.5));
+            g.strokePath(path, juce::PathStrokeType(0.5f));
         }
+
         juce::Path refPath;
-        auto curX = getImageWidth() - (2 * pixelsPerTrack) + ((1 - detectionThreshold_scaled) * (pixelsPerTrack));
-        refPath.startNewSubPath(curX, 0);
-        refPath.lineTo(curX, getImageHeight());
+        auto curX = draw_imageWidth - (2 * pixelsPerTrack) + ((1.0f - detectionThreshold_scaled) * pixelsPerTrack);
+        refPath.startNewSubPath(curX, 0.0f);
+        refPath.lineTo(curX, static_cast<float>(draw_imageHeight));
         g.setColour(juce::Colours::green);
-        g.strokePath(refPath, juce::PathStrokeType(0.5));
+        g.strokePath(refPath, juce::PathStrokeType(0.5f));
     }
-    // // draw search box
-    // juce::Graphics g (image);
-    // g.setColour(juce::Colours::red);
-    // auto box_x = getImageWidth() - pixelsPerTrack;
-    // auto sbl = content.getSearchBoxInfo();
-    // g.drawLine(box_x,get<1>(sbl),box_x+pixelsPerTrack,get<1>(sbl));
 }
 
-void LfpLatencySpectrogram::drawHot(int x, int y, float lastWindowPeak, const LfpLatencyProcessorVisualizerContentComponent &content, float level)
+void LfpLatencySpectrogram::drawHot(juce::Image::BitmapData &bitmapData, int x, int y, float lastWindowPeak, const LfpLatencyProcessorVisualizerContentComponent &content, float level)
 {
     if (lastWindowPeak > content.getDetectionThreshold() && lastWindowPeak < content.getHighImageThreshold())
     {
-        // Detected peak
-        image.setPixelAt(x, y, Colours::yellowgreen);
+        bitmapData.setPixelColour(x, y, Colours::yellowgreen);
     }
     else if (lastWindowPeak > content.getHighImageThreshold())
     {
-        // Excessive peak
-        image.setPixelAt(x, y, Colours::red);
+        bitmapData.setPixelColour(x, y, Colours::red);
     }
     else
     {
-        // grayscale
-        image.setPixelAt(x, y, Colour::fromFloatRGBA(level, level, level, 1.0f));
+        bitmapData.setPixelColour(x, y, Colour::fromFloatRGBA(level, level, level, 1.0f));
     }
 }
 
-void LfpLatencySpectrogram::drawHotGrayScale(int x, int y, float level)
+void LfpLatencySpectrogram::drawHotGrayScale(juce::Image::BitmapData &bitmapData, int x, int y, float level)
 {
-    image.setPixelAt(x, y, Colour::fromFloatRGBA(level, level, level, 1.0f));
+    bitmapData.setPixelColour(x, y, Colour::fromFloatRGBA(level, level, level, 1.0f));
 }

@@ -45,10 +45,10 @@ public:
     void paint(Graphics &g) override;
 
     void updateSpectrogram(LfpLatencyProcessor &processor, const LfpLatencyProcessorVisualizerContentComponent &content);
-    void setSearchBoxValue(double newValue);
+    void setSearchBoxValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSearchBoxValue() const;
     void changeSearchBoxValue(double deltaValue);
-    void setSearchBoxWidthValue(double newValue);
+    void setSearchBoxWidthValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     void spikeIndicatorTrue(bool spikeFound);
     int getImageHeight() const;
     int getImageWidth() const;

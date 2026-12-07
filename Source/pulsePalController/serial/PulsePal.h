@@ -117,7 +117,7 @@ private:
     uint8_t voltageToByte(float voltage);
     uint16_t voltageToInt16(float voltage);
     ofSerial serial;
-    uint8_t firmwareVersion;
+    uint32_t firmwareVersion;
 
 };
 

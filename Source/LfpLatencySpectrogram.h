@@ -50,8 +50,8 @@ private:
     std::vector<vector<float>> bmap;
 
     void paintAll(Colour colour);
-    void drawHot(int x, int y, float lastWindowPeak, const LfpLatencyProcessorVisualizerContentComponent &content, float level);
-    void drawHotGrayScale(int x, int y, float level);
+    void drawHot(juce::Image::BitmapData &bitmapData, int x, int y, float lastWindowPeak, const LfpLatencyProcessorVisualizerContentComponent &content, float level);
+    void drawHotGrayScale(juce::Image::BitmapData &bitmapData, int x, int y, float level);
 };
 
 #endif

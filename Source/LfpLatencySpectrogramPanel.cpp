@@ -62,8 +62,6 @@ void LfpLatencySpectrogramPanel::resized()
     auto borderWidth = 20;
     area = area.withSizeKeepingCentre(getWidth() - 2 * borderWidth, getHeight() - 2 * borderWidth);
 
-    auto sliderHeight = 20;
-
     auto widthOfSearchBox = 15;
     auto searchBoxArea = area.removeFromRight(widthOfSearchBox);
     auto offset = 5;
@@ -94,14 +92,6 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
 
     g.setColour(Colours::white);
     g.fillRect(searchBoxArea);
-
-    // auto starting_sample = (this->content.getStartingSample()/this->content.getSubsamplesPerWindow());
-    // for (int y = searchBoxArea.getY(); y <= searchBoxArea.getY()+searchBoxArea.getHeight(); y += CoreServices::getGlobalSampleRate()/10/ this->content.getSubsamplesPerWindow())
-    // {
-    //     g.fillRect(searchBoxArea.getX(), y, 14, 2); // #TODO: this is upside down, and needs to be offset by starting sample, not sure this is possible. the scaling will alter the number of y-pixels per track.
-    //     // TODO: refactor into LfpLatencySpectrogram?
-    //     //g.drawText(to_string(y), searchBoxArea.getX() + 25, y, 25, 25, Justification::centredRight);
-    // }
 }
 
 void LfpLatencySpectrogramPanel::updateSpectrogram(LfpLatencyProcessor &processor, const LfpLatencyProcessorVisualizerContentComponent &content)
@@ -109,9 +99,9 @@ void LfpLatencySpectrogramPanel::updateSpectrogram(LfpLatencyProcessor &processo
     spectrogram->update(processor, content);
 }
 
-void LfpLatencySpectrogramPanel::setSearchBoxValue(double newValue)
+void LfpLatencySpectrogramPanel::setSearchBoxValue(double newValue, juce::NotificationType notification)
 {
-    searchBox->setSliderValue(newValue);
+    searchBox->setSliderValue(newValue, notification);
 }
 
 double LfpLatencySpectrogramPanel::getSearchBoxValue() const
@@ -121,12 +111,12 @@ double LfpLatencySpectrogramPanel::getSearchBoxValue() const
 
 void LfpLatencySpectrogramPanel::changeSearchBoxValue(double deltaValue)
 {
-    setSearchBoxValue(getSearchBoxValue() + deltaValue);
+    setSearchBoxValue(getSearchBoxValue() + deltaValue, juce::sendNotificationSync);
 }
 
-void LfpLatencySpectrogramPanel::setSearchBoxWidthValue(double newValue)
+void LfpLatencySpectrogramPanel::setSearchBoxWidthValue(double newValue, juce::NotificationType notification)
 {
-    searchBoxWidth->setSliderValue(newValue);
+    searchBoxWidth->setSliderValue(newValue, notification);
 }
 
 int LfpLatencySpectrogramPanel::getImageHeight() const

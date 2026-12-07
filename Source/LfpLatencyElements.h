@@ -53,7 +53,7 @@ public:
 
     double getSliderMaximum() const;
     double getSliderMinimum() const;
-    void setSliderValue(double newValue);
+    void setSliderValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSliderValue() const;
 
 private:
@@ -72,11 +72,11 @@ public:
 
     double getSliderMaximum() const;
     double getSliderMinimum() const;
-    void setSliderValue(double newValue);
+    void setSliderValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSliderValue() const;
-    void setSliderMaxValue(double newValue);
+    void setSliderMaxValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSliderMaxValue() const;
-    void setSliderMinValue(double newValue);
+    void setSliderMinValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSliderMinValue() const;
 
 private:
@@ -126,7 +126,7 @@ public:
 
     void setSliderRange(double newMinimum, double newMaximum, double newInterval = 0);
     void addSliderListener(Slider::Listener *listener);
-    void setSliderValue(double newValue);
+    void setSliderValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSliderValue() const;
 
 private:
@@ -142,7 +142,7 @@ public:
 
     void setSliderRange(double newMinimum, double newMaximum, double newInterval = 0);
     void addSliderListener(Slider::Listener *listener);
-    void setSliderValue(double newValue);
+    void setSliderValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSliderValue() const;
 
 private:

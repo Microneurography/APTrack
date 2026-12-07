@@ -64,7 +64,6 @@ LfpLatencyOtherControlPanel::LfpLatencyOtherControlPanel(LfpLatencyProcessorVisu
 
     addAndMakeVisible(outline);
     addAndMakeVisible(options);
-    addAndMakeVisible(setup);
     // addAndMakeVisible(colorStyle);
     // addAndMakeVisible(extendedColorScale);
     // addAndMakeVisible(triggerChannel);

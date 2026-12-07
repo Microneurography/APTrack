@@ -26,8 +26,11 @@
 #define __JUCE_HEADER_D83F67960ECDED8C__
 
 #include <EditorHeaders.h>
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <unordered_map>
 #include "LfpLatencyProcessor.h"
-#include "LfpLatencyProcessorVisualizerContentComponent.h"
 #include "pulsePalController/ppControllerVisualizer.h"
 
 #include "LfpLatencySpectrogram.h"
@@ -54,9 +57,9 @@ public:
     void paint(Graphics &g) override;
     void resized() override;
     void sliderValueChanged(Slider *sliderThatWasMoved) override;
+    void sliderDragEnded(Slider *sliderThatWasMoved) override;
     void buttonClicked(Button *buttonThatWasClicked) override;
     bool keyPressed(const KeyPress &k) override;
-    // std::function<void()> onTextChange override;
     void mouseWheelMove(const MouseEvent &e, const MouseWheelDetails &wheel) override;
 
     int getSearchBoxSampleLocation();
@@ -74,13 +77,11 @@ public:
     std::tuple<float, float, float, float, Colour> getSearchBoxInfo() const;
 
 private:
-    // Make an editor to be friendly class of this content component,
-    // so the editor will have access to all methods and variables of this component.
     friend class LfpLatencyProcessorVisualizer;
     friend class TableContent;
     friend class LfpLatencySpectrogramControlPanel;
 
-    ScopedPointer<LfpLatencyProcessor> processor;
+    LfpLatencyProcessor *processor = nullptr;
     ScopedPointer<SpikeGroupTableContent> spikeTrackerContent;
     ScopedPointer<LfpLatencySpectrogramControlPanel> spectrogramControlPanel;
     ScopedPointer<LfpLatencyOtherControlPanel> otherControlPanel;
@@ -88,58 +89,43 @@ private:
     ScopedPointer<LfpLatencyRightMiddlePanel> rightMiddlePanel;
 
     // Image thresholds
-    float lowImageThreshold;
-    float highImageThreshold;
-    int colorStyle;
+    float lowImageThreshold = 5.0f;
+    float highImageThreshold = 80.0f;
+    int colorStyle = 1;
 
-    int draw_imageHeight;
-    int draw_rightHandEdge;
-
-    // LfpLatencyProcessorVisualizer content;
+    int draw_imageHeight = 0;
+    int draw_rightHandEdge = 0;
 
     // SearchBoxParams
-
-    int searchBoxLocation;
-
-    int searchBoxWidth;
+    int searchBoxLocation = 150;
+    int searchBoxWidth = 100;
 
     bool spikeDetected = false;
     bool newSpikeDetected = false;
-    bool extendedColorScale;
-    float detectionThreshold;
-    int subsamplesPerWindow;
-    int startingSample;
+    bool extendedColorScale = false;
+    float detectionThreshold = 20.0f;
+    int subsamplesPerWindow = 60;
+    int startingSample = 0;
 
-    float bitBolts;
-
-    float conductionDistance;
-
-    int absPos;
-
+    float bitBolts = 0.0f;
+    float conductionDistance = 100.0f;
+    int absPos = 0;
     int stimuli = 4;
 
-    float stimulusVoltage;
+    static constexpr float kHighVoltageWarningThreshold = 4.0f;
+    float stimulusVoltage = 0.0f;
+    float stimulusVoltageMax = 10.0f;
+    float stimulusVoltageMin = 0.5f;
+    float lastApprovedStimulusVoltage = 0.0f;
+    bool voltageTooHighOkay = false;
 
-    float stimulusVoltageMax;
+    float trackSpike_DecreaseRate = 0.01f;
+    float trackSpike_IncreaseRate = 0.01f;
 
-    float stimulusVoltageMin;
-
-    bool voltageTooHighOkay;
-    bool alreadyAlerted = false;
-    bool testSpikePls = false;
-
-    bool deletes[4] = {false, false, false, false};
-
-    bool t_deletes[4] = {false, false, false, false};
-
-    float trackSpike_DecreaseRate;
-    float trackSpike_IncreaseRate;
-
-    bool isSaving;
-    unordered_map<string, juce::String> *valuesMap;
+    bool isSaving = false;
+    std::unordered_map<std::string, juce::String> valuesMap;
 
     // setup
-
     ScopedPointer<Label> trackSpike_IncreaseRate_Slider_Label;
     ScopedPointer<Slider> trackSpike_IncreaseRate_Slider;
     ScopedPointer<TextEditor> trackSpike_IncreaseRate_Text;
@@ -169,8 +155,6 @@ private:
 
     ScopedPointer<Label> cmLabel;
 
-    // ScopedPointer<GroupComponent> detectionControlGroup;
-
     // Stimulus control
     ScopedPointer<ppControllerVisualizer> ppControllerComponent;
 
@@ -183,7 +167,7 @@ private:
     ScopedPointer<ComboBox> dataChannelComboBox;
     ScopedPointer<Label> dataChannelComboBoxLabel;
 
-    ScopedPointer<Slider> Trigger_threshold; // TODO
+    ScopedPointer<Slider> Trigger_threshold;
 
     ScopedPointer<TableListBox> spikeTracker;
     ScopedPointer<TextButton> addNewSpikeButton;
@@ -196,8 +180,8 @@ private:
 
     std::unique_ptr<Component> createSetupView();
     std::unique_ptr<Component> stimulusSettingsView;
-
-    // DEBUG
+    std::unique_ptr<LookAndFeel> apTrackLookAndFeel;
+    juce::Component::SafePointer<juce::CallOutBox> activeCallOutBox;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LfpLatencyProcessorVisualizerContentComponent)
 };

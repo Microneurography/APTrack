@@ -24,7 +24,9 @@
 */
 #pragma once
 #include <EditorHeaders.h>
+#include <atomic>
 #include <functional>
+#include <memory>
 #include "serial/PulsePal.h"
 #include "../LfpLatencyProcessor.h"
 #include "serial/UStepper.h"
@@ -35,13 +37,13 @@
 class LfpLatencyProcessor;
 struct protocolDataElement
 {
-    float duration;
-    float rate;
-    float voltage;
+    float duration = 0.0f;
+    float rate = 0.0f;
+    float voltage = 0.0f;
     String comment;
 };
 
-class ppController : public MultiTimer
+class ppController : public MultiTimer, public AsyncUpdater
 {
     friend class ppControllerVisualizer;
 
@@ -51,6 +53,7 @@ public:
     ~ppController();
 
     void setStimulusVoltage(float newVoltage);
+    void requestStimulusVoltage(float newVoltage);
     float getStimulusVoltage();
     void setMinStimulusVoltage(float newMinVoltage);
     float getMinStimulusVoltage();
@@ -61,36 +64,41 @@ public:
     bool isProtocolRunning();
 
 private:
-    bool protocolRunning;
-    int protocolStepNumber;
+    void handleAsyncUpdate() override;
 
-    int elementCount;
+    bool protocolRunning = false;
+    int protocolStepNumber = -1;
 
-    float stimulusVoltage;
-    float minStimulusVoltage = 0;
-    float maxStimulusVoltage = 10;
+    int elementCount = 0;
 
-    float protocolDuration;
+    std::atomic<float> stimulusVoltage{0.0f};
+    std::atomic<float> minStimulusVoltage{0.0f};
+    std::atomic<float> maxStimulusVoltage{10.0f};
+    std::atomic<float> pendingTrackingVoltage{0.0f};
+    std::atomic<bool> hasPendingTrackingVoltage{false};
 
-    int64 protocolStepEndingTime;
+    float protocolDuration = 0.0f;
 
-    int64 protocolEndingTime;
+    int64 protocolStepEndingTime = 0;
+
+    int64 protocolEndingTime = 0;
 
     std::vector<protocolDataElement> protocolData;
     std::string protocolName = "";
 
     String formatTimeLeftToString(RelativeTime step_secondsRemaining, float step_duration);
 
-    LfpLatencyProcessor *processor;
+    LfpLatencyProcessor *processor = nullptr;
 
-    void loadFile(String file); //, std::vector<protocolDataElement> data);
+    bool loadFile(String file);
 
     void timerCallback(int timerID) override;
 
-    PulsePal *pulsePal;
-    uint32_t pulsePalVersion;
+    std::unique_ptr<PulsePal> pulsePal;
+    uint32_t pulsePalVersion = 0;
 
-    bool pulsePalConnected;
+    bool pulsePalConnected = false;
+    float lastUStepperVoltage = -1.0f;
 
     float RELAY_TTL_delay_s = 0.0005f; // The delay in seconds between
     void StopCurrentProtocol();

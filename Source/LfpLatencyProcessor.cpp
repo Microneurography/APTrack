@@ -23,69 +23,37 @@
 
 */
 
+#include <algorithm>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <sstream>
 #include <stdio.h>
 #include <string>
-#include <mutex>
+#include <vector>
+
 #include "LfpLatencyProcessor.h"
 #include "LfpLatencyProcessorEditor.h"
 #include "LfpLatencySpectrogramControlPanel.h"
-// #include "/modules/juce_core/files/juce_File.h"
-// #include "C:\\Users\\gsboo\\source\\repos\\plugin-GUI\\JuceLibraryCode\\modules\\juce_core\\misc\\juce_Result.h"
-#include <map>
-#include <vector>
-
-// If the processor uses a custom editor, it needs its header to instantiate it
-// #include "ExampleEditor.h"
 
 std::mutex savingAndLoadingLock;
 
 LfpLatencyProcessor::LfpLatencyProcessor()
-    : GenericProcessor("APTrack"), fifoIndex(0), eventReceived(false), samplesPerSubsampleWindow(60), samplesAfterStimulusStart(0), messages(),
-      spikeGroups(0), dataCache((DATA_CACHE_SIZE_TRACKS + 1) * DATA_CACHE_SIZE_SAMPLES)
-
+    : GenericProcessor("APTrack"),
+      fifoIndex(0),
+      currentTrack(0),
+      currentSample(0),
+      spikeGroups(),
+      dataCache(static_cast<size_t>(DATA_CACHE_SIZE_TRACKS) * DATA_CACHE_SIZE_SAMPLES, 0.0f),
+      dataCacheTimestamps(DATA_CACHE_SIZE_TRACKS, 0),
+      eventReceived(false),
+      refractorySamplesRemaining(0),
+      samplesPerSubsampleWindow(60),
+      samplesAfterStimulusStart(0),
+      messages()
 {
-    pulsePalController = new ppController(this);
+    pulsePalController = std::make_unique<ppController>(this);
     spikeGroups.reserve(100);
-    dataCacheTimestamps.reserve(3000); // resrve 3k timestamps
-
-    // Parameter controlling number of samples per subsample window
-    // auto parameter0 = new Parameter ("detectionThreshold", 1, 4000, 1000, 0);
-    // parameters.add (parameter0);
-
-    // auto parameter1 = new Parameter ("highThresholdColor", 1.0f, 1000.0f, 300.0f, 0);
-    // parameters.add (parameter1);
-    //	auto parameter2 = new Parameter ("lowThresholdColor", 1.0f, 1000.0f, 60.0f, 0);
-    //   parameters.add (parameter2);
-
-    // Initialize array
-    for (auto ii = 0; ii < DATA_CACHE_SIZE_TRACKS * DATA_CACHE_SIZE_SAMPLES; ii++)
-    {
-        dataCache[ii] = 0.0f;
-    }
-
-    // Initialize array
-    for (auto ii = 0; ii < DATA_CACHE_SIZE_TRACKS; ii++)
-    {
-        spikeLocation[ii] = 0.0f;
-    }
-
-    currentTrack = 0; // currentTrack increments before adding first row.
-
-    // Set default channels
-    dataChannel_idx = 0;
-    triggerChannel_idx = 0;
-
-    // Set default stimulus threshold
-    stimulus_threshold = 2.5f;
-}
-
-void LfpLatencyProcessor::timerCallback(int timerID)
-{
-    if (timerID == 1)
-    {
-        eventReceived = false;
-        stopTimer(1);
-    }
 }
 
 LfpLatencyProcessor::~LfpLatencyProcessor()
@@ -94,12 +62,12 @@ LfpLatencyProcessor::~LfpLatencyProcessor()
 
 void LfpLatencyProcessor::resetDataChannel()
 {
-    dataChannel_idx = 0;
+    dataChannel_idx.store(0, std::memory_order_relaxed);
 }
 
 void LfpLatencyProcessor::resetTriggerChannel()
 {
-    triggerChannel_idx = 0;
+    triggerChannel_idx.store(0, std::memory_order_relaxed);
 }
 
 /**
@@ -109,17 +77,18 @@ AudioProcessorEditor *LfpLatencyProcessor::createEditor()
 {
     editor = std::make_unique<LfpLatencyProcessorEditor>(this, true);
 
-    // std::cout << "Creating editor." << std::endl;
-
     return editor.get();
 }
+
 void LfpLatencyProcessor::addMessage(std::string message)
 {
+    const std::lock_guard<std::mutex> lock(messageQueue_mutex);
     messages.push(message);
 }
 
 void LfpLatencyProcessor::addSpike(std::string spike)
 {
+    const std::lock_guard<std::mutex> lock(messageQueue_mutex);
     spikes.push(spike);
 }
 
@@ -128,6 +97,7 @@ float LfpLatencyProcessor::getStimulusVoltage()
 {
     return stimulusVoltage;
 }
+
 void LfpLatencyProcessor::setStimulusVoltage(float sv)
 {
     stimulusVoltage = sv;
@@ -137,6 +107,7 @@ void LfpLatencyProcessor::updateSettings()
 {
     createEventChannels();
 }
+
 // create event channel for pulsepal
 void LfpLatencyProcessor::createEventChannels()
 {
@@ -147,110 +118,79 @@ void LfpLatencyProcessor::createEventChannels()
     }
 
     // #TODO: re-enable - v0.6 genericprocessor breaks custom text streams. see https://github.com/open-ephys/plugin-GUI/issues/547
-    // pulsePalEventPtr->addProcessor(processorInfo.get());
-    //  eventChannels.add(new EventChannel(
-    //      (EventChannel::Settings){
-    //          .type=EventChannel::Type::TEXT,
-    //          .name="PulsePal Messages",
-    //          .identifier="pulsepal.event",
-    //          .stream = dataStreams.getLast()
-    //      }
-    //      ));
-    // pulsePalEventPtr = eventChannels.getLast();
-
-    // spikeEventPtr->addProcessor(processorInfo.get());
-    //  eventChannels.add(new EventChannel(
-    //      (EventChannel::Settings){
-    //          .type=EventChannel::Type::TEXT,
-    //          .name="Spike Data",
-    //          .description="Details of spikes found",
-    //          .identifier="spike.event",
-    //          .stream = dataStreams.getLast()
-    //      }
-    //      ));
-
-    // spikeEventPtr = eventChannels.getLast();
-    // spikeEventPtr->addProcessor(processorInfo.get());
 }
-
-// create chanel for storing spike data
-// void LfpLatencyProcessor::createSpikeChannels() {
-
-// pikeChannel* spikechan = new SpikeChannel(SpikeChannel::typeFromNumChannels(), this);
-//  SpikeEvent::SpikeBuffer buf = SpikeEvent::SpikeBuffer::SpikeBuffer(spikechan);
-// }
-
-// void LfpLatencyProcessor::createSpikeChannels(){
-// SpikeChannel* spikes = new SpikeChannel()
-// }
 
 void LfpLatencyProcessor::setParameter(int parameterIndex, float newValue)
 {
 }
 
-// NOTE NOT CURRENTLY USED! Events detected in process() instead
-/**
-void LfpLatencyProcessor::handleEvent (const EventChannel* eventInfo, const MidiMessage& event, int sampleNum)
-{
-    //If TTL event received
-    if (Event::getEventType(event) == EventChannel::TTL)
-    {
-        //Deserialize (decode) event
-        TTLEventPtr ttl = TTLEvent::deserializeFromMessage(event, eventInfo);
-
-        const int eventState         = ttl->getState();
-        const int eventChannel    = ttl->getChannel();
-
-        //std::cout << "Received event on channel " << eventChannel
-        //           << " with value " << eventState << std::endl;
-
-        if (eventState == 5) //JumpLine
-        {
-            //Set flags
-            eventReceived = true;
-            fifoIndex = 0;
-            lastWindowPeak = 0;
-            windowSampleCount = 0;
-
-            //clear buffer
-            for (size_t i = 0; i < FIFO_BUFFER_SIZE;++i) {
-                fifo[i] = 0.0;
-            }
-
-        }
-    }
-}
-*/
 void LfpLatencyProcessor::addSpikeGroup(SpikeInfo templateSpike, bool isSelected)
 {
-    SpikeGroup s = {};
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    SpikeGroup s;
     s.templateSpike = templateSpike;
+    s.templateSpike.windowSize = std::max(1, s.templateSpike.windowSize);
+    s.templateSpike.spikeSampleLatency = std::clamp(s.templateSpike.spikeSampleLatency, 0, DATA_CACHE_SIZE_SAMPLES - 1);
     s.spikeHistory.reserve(100);
-    spikeGroups.push_back(s);
     if (isSelected)
-        setSelectedSpike(spikeGroups.size() - 1);
-};
-void LfpLatencyProcessor::removeSpikeGroup(int i){
+    {
+        for (auto &group : spikeGroups)
+        {
+            group.isActive = false;
+        }
+        s.isActive = true;
+    }
+    spikeGroups.push_back(std::move(s));
+}
 
-    // spikeGroups.erase(std::advance(spikeGroups.begin(),i));
-};
-SpikeGroup *LfpLatencyProcessor::getSpikeGroup(int i)
+void LfpLatencyProcessor::removeSpikeGroup(int i)
 {
     const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
-    return &spikeGroups[i];
+    if (i < 0 || static_cast<size_t>(i) >= spikeGroups.size())
+    {
+        return;
+    }
+    spikeGroups.erase(spikeGroups.begin() + i);
 }
+
+bool LfpLatencyProcessor::getSpikeGroupSnapshot(int i, SpikeGroupSnapshot &out)
+{
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    if (i < 0 || static_cast<size_t>(i) >= spikeGroups.size())
+    {
+        return false;
+    }
+    const auto &sg = spikeGroups[static_cast<size_t>(i)];
+    out.templateSpike = sg.templateSpike;
+    out.isTracking = sg.isTracking;
+    out.isActive = sg.isActive;
+    out.stimulusVoltage50pct = sg.stimulusVoltage50pct;
+    out.recentHits = 0;
+    for (const auto &trial : sg.recentHistory)
+    {
+        if (trial.detected)
+        {
+            ++out.recentHits;
+        }
+    }
+    out.recentTrials = static_cast<int>(sg.recentHistory.size());
+    return true;
+}
+
 int LfpLatencyProcessor::getSpikeGroupCount()
 {
-    return spikeGroups.size();
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    return static_cast<int>(spikeGroups.size());
 }
 
 int LfpLatencyProcessor::getSelectedSpike()
 {
-    for (int i = 0; i < spikeGroups.size(); i++)
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    for (size_t i = 0; i < spikeGroups.size(); i++)
     {
         if (spikeGroups[i].isActive)
         {
-            return i;
+            return static_cast<int>(i);
         }
     }
 
@@ -259,62 +199,74 @@ int LfpLatencyProcessor::getSelectedSpike()
 
 int LfpLatencyProcessor::getTrackingSpike()
 {
-    for (int i = 0; i < spikeGroups.size(); i++)
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    for (size_t i = 0; i < spikeGroups.size(); i++)
     {
         if (spikeGroups[i].isTracking)
         {
-            return i;
+            return static_cast<int>(i);
         }
     }
 
     return -1;
 }
+
 void LfpLatencyProcessor::setSelectedSpike(int i)
 {
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
     // Set the current selected spike. Only one allowed.
-    for (int x = 0; x < this->getSpikeGroupCount(); x++)
+    for (size_t x = 0; x < spikeGroups.size(); x++)
     {
-        auto sg = this->getSpikeGroup(x);
-        sg->isActive = x == i;
+        spikeGroups[x].isActive = (static_cast<int>(x) == i);
     }
 }
 
 void LfpLatencyProcessor::setSelectedSpikeLocation(int loc)
 {
-    int i = getSelectedSpike();
-    if (i == -1)
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    for (auto &sg : spikeGroups)
     {
-        return;
+        if (sg.isActive)
+        {
+            sg.templateSpike.spikeSampleLatency = std::clamp(loc, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+            return;
+        }
     }
-    spikeGroups[i].templateSpike.spikeSampleLatency = loc;
 }
 
 void LfpLatencyProcessor::setSelectedSpikeThreshold(float val)
 {
-    int i = getSelectedSpike();
-    if (i == -1)
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    for (auto &sg : spikeGroups)
     {
-        return;
+        if (sg.isActive)
+        {
+            sg.templateSpike.threshold = val;
+            return;
+        }
     }
-    spikeGroups[i].templateSpike.threshold = val;
 }
 
 void LfpLatencyProcessor::setSelectedSpikeWindow(int window)
 {
-    int i = getSelectedSpike();
-    if (i == -1)
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    for (auto &sg : spikeGroups)
     {
-        return;
+        if (sg.isActive)
+        {
+            sg.templateSpike.windowSize = std::max(1, window);
+            return;
+        }
     }
-    spikeGroups[i].templateSpike.windowSize = window;
 }
+
 void LfpLatencyProcessor::setTrackingSpike(int i)
 {
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
     // Set the current tracking spike. Only one allowed.
-    for (int x = 0; x < this->getSpikeGroupCount(); x++)
+    for (size_t x = 0; x < spikeGroups.size(); x++)
     {
-        auto sg = this->getSpikeGroup(x);
-        sg->isTracking = x == i;
+        spikeGroups[x].isTracking = (static_cast<int>(x) == i);
     }
 }
 
@@ -325,217 +277,243 @@ void LfpLatencyProcessor::trackThreshold()
 
 float LfpLatencyProcessor::getTrackingIncreaseRate()
 {
-    return trackingIncreaseRate;
+    return trackingIncreaseRate.load(std::memory_order_relaxed);
 }
+
 void LfpLatencyProcessor::setTrackingIncreaseRate(float sv)
 {
-    trackingIncreaseRate = sv;
+    trackingIncreaseRate.store(sv, std::memory_order_relaxed);
 }
+
 float LfpLatencyProcessor::getTrackingDecreaseRate()
 {
-    return trackingDecreaseRate;
+    return trackingDecreaseRate.load(std::memory_order_relaxed);
 }
+
 void LfpLatencyProcessor::setTrackingDecreaseRate(float sv)
 {
-    trackingDecreaseRate = sv;
+    trackingDecreaseRate.store(sv, std::memory_order_relaxed);
 }
 
-void LfpLatencyProcessor::trackSpikes()
+void LfpLatencyProcessor::trackSpikes(uint32_t ct)
 {
-    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
-    for (int i = 0; i < spikeGroups.size(); i++)
-    {
-        auto &curSpikeGroup = spikeGroups[i];
-        auto &templateSpike = curSpikeGroup.templateSpike;
-        if (currentSample != templateSpike.spikeSampleLatency + templateSpike.windowSize ||
-            (!curSpikeGroup.spikeHistory.empty() && curSpikeGroup.spikeHistory.back().trackIndex == currentTrack))
-        {
-            continue;
-        }
-        auto curTrackBufferLoc = (currentTrack % DATA_CACHE_SIZE_TRACKS) * DATA_CACHE_SIZE_SAMPLES; // /TODO: this should take the current read buffer
-        auto windowStartInBuffer = curTrackBufferLoc + templateSpike.spikeSampleLatency - templateSpike.windowSize;
-        auto startPtr = dataCache.data() + windowStartInBuffer;
-        bool spikeDetected = false;
-        auto maxValInWindow = std::max_element(startPtr, startPtr + (2 * templateSpike.windowSize));
-        if (*maxValInWindow < templateSpike.threshold) // if there is a value > threshold
-        {
-            // spike **not** detected
-            curSpikeGroup.recentHistory.push_back(false); // add to array
-            curSpikeGroup.recentHistory.pop_front();
-        }
-        else
-        {
-            // spike detected
-            SpikeInfo newSpike = {};
-            newSpike.spikeSampleLatency = (maxValInWindow - (dataCache.data() + curTrackBufferLoc)); // scary pointer arithmetic. find the position in array of the max - start of current track
-            newSpike.windowSize = templateSpike.windowSize;
-            newSpike.threshold = templateSpike.threshold;
-            newSpike.stimulusVoltage = this->pulsePalController->getStimulusVoltage();
-            newSpike.spikePeakValue = *maxValInWindow;
-            newSpike.spikeSampleNumber = this->dataCacheTimestamps[currentTrack] + newSpike.spikeSampleLatency;
-            newSpike.trackIndex = currentTrack;
-            curSpikeGroup.spikeHistory.push_back(newSpike);
-            spikeGroups[i].templateSpike.spikeSampleLatency = newSpike.spikeSampleLatency;
-            curSpikeGroup.recentHistory.push_back(true);
-            curSpikeGroup.recentHistory.pop_front();
-            spikeDetected = true;
-
-            // #TODO: move this to its own function
-            stringstream json_out;
-            auto s = &newSpike;
-            json_out << "{"
-                     << "\"spikeSampleLatency\":" << s->spikeSampleLatency
-                     << ", \"windowSize\":" << s->windowSize
-                     << ", \"threshold\":" << s->threshold
-                     << ", \"stimulusVoltage\":" << s->stimulusVoltage
-                     << ", \"spikePeakValue\":" << s->spikePeakValue
-                     << ", \"spikeSampleNumber\":" << s->spikeSampleNumber
-                     << ", \"trackIndex\":" << s->trackIndex
-                     << ", \"spikeGroup\":" << i
-                     << "}";
-            // #TODO: re-enable - v0.6 genericprocessor breaks custom text streams. see https://github.com/open-ephys/plugin-GUI/issues/547
-            //  TextEventPtr event = TextEvent::createTextEvent(spikeEventPtr, s->spikeSampleNumber, json_out.str());
-            //  addEvent(event, s->spikeSampleLatency);
-            broadcastMessage(json_out.str());
-        }
-        if (curSpikeGroup.isTracking) // threshold tracking
-        {
-            float sv = this->pulsePalController->getStimulusVoltage();
-            if (spikeDetected)
-            {
-                // request increase
-                this->pulsePalController->setStimulusVoltage(sv - trackingDecreaseRate);
-            }
-            else
-            {
-                this->pulsePalController->setStimulusVoltage(sv + trackingIncreaseRate);
-                // request decrease
-            }
-
-            // #TODO: update 50pct threshold if at 50pct
-            float curPct = std::count(curSpikeGroup.recentHistory.begin(), curSpikeGroup.recentHistory.end(), true);
-
-            if (curPct == (int)(curSpikeGroup.recentHistory.size() / 2) && curSpikeGroup.spikeHistory.size() >= curSpikeGroup.recentHistory.size())
-            {
-                float o = 0;
-                for (int i = 0; i < curSpikeGroup.recentHistory.size(); i++)
-                {
-                    SpikeInfo sp = curSpikeGroup.spikeHistory[curSpikeGroup.spikeHistory.size() - i - 1];
-                    o += sp.stimulusVoltage;
-                }
-                o = o / curSpikeGroup.recentHistory.size();
-                curSpikeGroup.stimulusVoltage50pct = o;
-            }
-        }
-
-        // send message on digital channel
-    }
-}
-void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
-{
-    int numChannels = buffer.getNumChannels();
-
-    if ((numChannels < 0) || (numChannels <= dataChannel_idx) || (numChannels <= triggerChannel_idx)) // Avoids crashing when no data source connected
+    if (ct == 0)
     {
         return;
     }
 
-    auto ts = this->getFirstSampleNumberForBlock(getDataStreams()[0]->getStreamId());
-    // get num of samples in buffer
-
-    int nSamples = this->getNumSamplesInBlock(getDataStreams()[0]->getStreamId()); // buffer.getNumSamples(); // getNumSamples(dataChannel_idx);
-
-    // Data channel
-    const float *bufPtr = buffer.getReadPointer(dataChannel_idx);
-
-    // Trigger channel
-    const float *bufPtr_pulses = buffer.getReadPointer(triggerChannel_idx);
-
-    // Debug channel, used to explore scalings
-    // const float* bufPtr_test = buffer.getReadPointer(23);
-    // float bitvolts = getDataStreams()[0]->getContinuousChannels()[dataChannel_idx]->getGlobalIndex();
-
-    // For each sample in buffer
-    for (auto n = 0; n < nSamples; ++n)
+    std::vector<std::string> pendingBroadcasts;
     {
-        // Read sample from DATA buffer
-        float data = *(bufPtr + n) * 1.0f;
-
-        // the value is stored in V for ADC channels (https://open-ephys.github.io/gui-docs/Developer-Guide/Open-Ephys-Plugin-API/Processor-Plugins.html)
-
-        // Read sample from TRIGGER (ADC) buffer
-        float data_pulses = *(bufPtr_pulses + n);
-
-        // Read sample from Debug buffer
-        // float test_pulses = *(bufPtr_test + n);
-
-        // If data is above threshold, and no event received lately
-        if (std::abs(data_pulses) > stimulus_threshold && !eventReceived) // this detects the current tracked spike
+        std::unique_lock<std::mutex> lock(spikeGroups_mutex, std::try_to_lock);
+        if (!lock.owns_lock())
         {
+            return;
+        }
 
-            // TODO: this is an antipattern. We should get the global timestamp instead.
-            // Set flags
-            eventReceived = true;
-            // We have a pulse, start refactoy period timer
-            startTimer(1, 200); // from 600
+        const uint32_t trackSlot = ct % DATA_CACHE_SIZE_TRACKS;
+        const float *trackPtr = dataCache.data() + static_cast<size_t>(trackSlot) * DATA_CACHE_SIZE_SAMPLES;
+        const float stimVoltage = pulsePalController ? pulsePalController->getStimulusVoltage() : 0.0f;
+        const float decRate = trackingDecreaseRate.load(std::memory_order_relaxed);
+        const float incRate = trackingIncreaseRate.load(std::memory_order_relaxed);
 
-            // Reset fifo index (so that buffer overwrites
+        for (size_t i = 0; i < spikeGroups.size(); i++)
+        {
+            auto &curSpikeGroup = spikeGroups[i];
+            auto &templateSpike = curSpikeGroup.templateSpike;
+
+            const int windowSize = std::max(1, templateSpike.windowSize);
+            const int latency = std::clamp(templateSpike.spikeSampleLatency, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+            const int winStart = std::max(0, latency - windowSize);
+            const int winEnd = std::min(DATA_CACHE_SIZE_SAMPLES, latency + windowSize);
+
+            if (winStart >= winEnd || currentSample < winEnd || curSpikeGroup.lastEvaluatedTrack == ct)
+            {
+                continue;
+            }
+            curSpikeGroup.lastEvaluatedTrack = ct;
+
+            bool spikeDetected = false;
+            auto maxValInWindow = std::max_element(trackPtr + winStart, trackPtr + winEnd);
+            if (*maxValInWindow >= templateSpike.threshold)
+            {
+                SpikeInfo newSpike = {};
+                newSpike.spikeSampleLatency = static_cast<int>(maxValInWindow - trackPtr);
+                newSpike.windowSize = windowSize;
+                newSpike.threshold = templateSpike.threshold;
+                newSpike.stimulusVoltage = stimVoltage;
+                newSpike.spikePeakValue = *maxValInWindow;
+                newSpike.spikeSampleNumber = dataCacheTimestamps[trackSlot] + newSpike.spikeSampleLatency;
+                newSpike.trackIndex = static_cast<int>(ct);
+                curSpikeGroup.spikeHistory.push_back(newSpike);
+                templateSpike.spikeSampleLatency = newSpike.spikeSampleLatency;
+                spikeDetected = true;
+
+                std::stringstream json_out;
+                json_out << "{"
+                         << "\"spikeSampleLatency\":" << newSpike.spikeSampleLatency
+                         << ", \"windowSize\":" << newSpike.windowSize
+                         << ", \"threshold\":" << newSpike.threshold
+                         << ", \"stimulusVoltage\":" << newSpike.stimulusVoltage
+                         << ", \"spikePeakValue\":" << newSpike.spikePeakValue
+                         << ", \"spikeSampleNumber\":" << newSpike.spikeSampleNumber
+                         << ", \"trackIndex\":" << newSpike.trackIndex
+                         << ", \"spikeGroup\":" << i
+                         << "}";
+                pendingBroadcasts.push_back(json_out.str());
+            }
+
+            curSpikeGroup.recentHistory.push_back({spikeDetected, stimVoltage});
+            while (curSpikeGroup.recentHistory.size() > SpikeGroup::kRecentHistoryWindow)
+            {
+                curSpikeGroup.recentHistory.pop_front();
+            }
+
+            if (curSpikeGroup.isTracking)
+            {
+                if (pulsePalController)
+                {
+                    const float targetVoltage = spikeDetected ? (stimVoltage - decRate) : (stimVoltage + incRate);
+                    pulsePalController->requestStimulusVoltage(targetVoltage);
+                }
+
+                if (curSpikeGroup.recentHistory.size() == SpikeGroup::kRecentHistoryWindow)
+                {
+                    int hits = 0;
+                    float voltageSum = 0.0f;
+                    for (const auto &trial : curSpikeGroup.recentHistory)
+                    {
+                        if (trial.detected)
+                        {
+                            ++hits;
+                        }
+                        voltageSum += trial.stimulusVoltage;
+                    }
+                    if (hits == static_cast<int>(SpikeGroup::kRecentHistoryWindow / 2))
+                    {
+                        curSpikeGroup.stimulusVoltage50pct = voltageSum / static_cast<float>(curSpikeGroup.recentHistory.size());
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto &msg : pendingBroadcasts)
+    {
+        broadcastMessage(msg);
+    }
+}
+
+void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
+{
+    auto streams = getDataStreams();
+    if (streams.isEmpty())
+    {
+        return;
+    }
+
+    const int numChannels = buffer.getNumChannels();
+    const int dataIdx = dataChannel_idx.load(std::memory_order_relaxed);
+    const int trigIdx = triggerChannel_idx.load(std::memory_order_relaxed);
+
+    if ((numChannels <= 0) || (dataIdx < 0) || (trigIdx < 0) || (numChannels <= dataIdx) || (numChannels <= trigIdx))
+    {
+        return;
+    }
+
+    const auto streamId = streams[0]->getStreamId();
+    const auto ts = this->getFirstSampleNumberForBlock(streamId);
+    const int nSamples = this->getNumSamplesInBlock(streamId);
+    double sr = streams[0]->getSampleRate();
+    if (sr <= 0.0)
+    {
+        sr = 30000.0;
+    }
+    const int refractorySamples = std::max(1, static_cast<int>(sr * 0.2));
+    const float stimThresh = stimulus_threshold.load(std::memory_order_relaxed);
+
+    const float *bufPtr = buffer.getReadPointer(dataIdx);
+    const float *bufPtr_pulses = buffer.getReadPointer(trigIdx);
+
+    uint32_t ct = currentTrack.load(std::memory_order_relaxed);
+
+    for (int n = 0; n < nSamples; ++n)
+    {
+        if (refractorySamplesRemaining > 0)
+        {
+            --refractorySamplesRemaining;
+        }
+
+        const float data = bufPtr[n];
+        const float data_pulses = bufPtr_pulses[n];
+
+        if (std::abs(data_pulses) > stimThresh && refractorySamplesRemaining == 0)
+        {
+            trackSpikes(ct);
+
+            refractorySamplesRemaining = refractorySamples;
+            eventReceived.store(true, std::memory_order_release);
+
             fifoIndex = 0;
             currentSample = 0;
-            // increment row count
-            currentTrack++;
+            ++ct;
 
-            // clear row
-            for (auto ii = 0; ii < DATA_CACHE_SIZE_SAMPLES; ii++)
-            {
-                dataCache[(currentTrack % DATA_CACHE_SIZE_TRACKS) * DATA_CACHE_SIZE_SAMPLES + ii] = 0.0f;
-            }
-            // write the timestamps
-            dataCacheTimestamps.push_back(ts + n); // #TODO: need to check this aligns with the datacache currentTrack
+            const uint32_t slot = ct % DATA_CACHE_SIZE_TRACKS;
+            std::fill_n(dataCache.data() + static_cast<size_t>(slot) * DATA_CACHE_SIZE_SAMPLES,
+                        DATA_CACHE_SIZE_SAMPLES,
+                        0.0f);
+            dataCacheTimestamps[slot] = ts + n;
+            currentTrack.store(ct, std::memory_order_release);
         }
 
-        if (currentSample < (DATA_CACHE_SIZE_SAMPLES))
+        if (currentSample >= 0 && currentSample < DATA_CACHE_SIZE_SAMPLES)
         {
-
-            dataCache[(currentTrack % DATA_CACHE_SIZE_TRACKS) * DATA_CACHE_SIZE_SAMPLES + currentSample] = 1.0f * std::abs(data);
-
+            const uint32_t slot = ct % DATA_CACHE_SIZE_TRACKS;
+            dataCache[static_cast<size_t>(slot) * DATA_CACHE_SIZE_SAMPLES + static_cast<size_t>(currentSample)] = std::abs(data);
             currentSample++;
         }
-        trackSpikes(); // TODO: trackSpikes does not use the correct sample number for the message
     }
 
+    trackSpikes(ct);
     trackThreshold();
-    while (!messages.empty())
-    { // post pulsePal messages
-        // #TODO: re-enable - v0.6 genericprocessor breaks custom text streams. see https://github.com/open-ephys/plugin-GUI/issues/547
-        // TextEventPtr event = TextEvent::createTextEvent(pulsePalEventPtr, CoreServices::getGlobalTimestamp(), messages.front());
-        //  addEvent(event,0);
-        // addEvent(pulsePalEventPtr, event, 0);
-        broadcastMessage(messages.front());
-        messages.pop();
+
+    std::vector<String> outgoingMessages;
+    {
+        std::unique_lock<std::mutex> lock(messageQueue_mutex, std::try_to_lock);
+        if (lock.owns_lock())
+        {
+            while (!messages.empty())
+            {
+                outgoingMessages.push_back(messages.front());
+                messages.pop();
+            }
+            while (!spikes.empty())
+            {
+                outgoingMessages.push_back(spikes.front());
+                spikes.pop();
+            }
+        }
     }
-    while (!spikes.empty())
-    { // post Spike detected events
-        // # TODO: re-enable
-        // TextEventPtr event = TextEvent::createTextEvent(spikeEventPtr, CoreServices::getGlobalTimestamp(), spikes.front());
-        // addEvent(event, 0);
-        broadcastMessage(spikes.front());
-        spikes.pop();
+    for (const auto &msg : outgoingMessages)
+    {
+        broadcastMessage(msg);
     }
 }
 
 void LfpLatencyProcessor::saveRecoveryData(std::unordered_map<std::string, juce::String> *valuesMap)
 {
-    savingAndLoadingLock.lock();
+    if (valuesMap == nullptr)
+    {
+        return;
+    }
+
+    const std::lock_guard<std::mutex> lock(savingAndLoadingLock);
     std::cout << "Trying to save " << std::endl;
     File recoveryConfigFile = CoreServices::getSavedStateDirectory().getChildFile("LastLfpLatencyPluginComponents.cfg");
     std::string cfgText = "";
 
-    std::unordered_map<std::string, juce::String>::iterator it = valuesMap->begin();
-    while (it != valuesMap->end())
+    for (auto it = valuesMap->begin(); it != valuesMap->end(); ++it)
     {
         cfgText += it->first + "[" + it->second.toStdString() + "]\n";
-        it++;
     }
 
     FileOutputStream output(recoveryConfigFile);
@@ -557,12 +535,21 @@ void LfpLatencyProcessor::saveRecoveryData(std::unordered_map<std::string, juce:
             std::cout << "Error with FileOutoutStream and recoveryConfigFile" << std::endl;
         }
     }
-
-    savingAndLoadingLock.unlock();
 }
 
 void LfpLatencyProcessor::loadRecoveryData(std::unordered_map<std::string, juce::String> *valuesMap)
 {
+    if (valuesMap == nullptr)
+    {
+        return;
+    }
+
+    File recoveryConfigFile = CoreServices::getSavedStateDirectory().getChildFile("LastLfpLatencyPluginComponents.cfg");
+    if (!recoveryConfigFile.existsAsFile())
+    {
+        return;
+    }
+
     bool load = AlertWindow::showOkCancelBox(AlertWindow::AlertIconType::QuestionIcon, "Load LfpLatency Configurations?", "Would you like to load previous Lfp Latency Configurations?", "Yes", "No");
 
     if (!load)
@@ -570,9 +557,8 @@ void LfpLatencyProcessor::loadRecoveryData(std::unordered_map<std::string, juce:
         return;
     }
 
-    savingAndLoadingLock.lock();
+    const std::lock_guard<std::mutex> lock(savingAndLoadingLock);
     std::cout << "Trying to load " << std::endl;
-    File recoveryConfigFile = CoreServices::getSavedStateDirectory().getChildFile("LastLfpLatencyPluginComponents.cfg");
 
     if (recoveryConfigFile.existsAsFile())
     {
@@ -605,110 +591,69 @@ void LfpLatencyProcessor::loadRecoveryData(std::unordered_map<std::string, juce:
     {
         std::cout << "Failed to find LastLfpLatencyPluginComponents" << std::endl;
     }
-
-    savingAndLoadingLock.unlock();
 }
 
 void LfpLatencyProcessor::saveCustomParametersToXml(XmlElement *parentElement)
 {
-    // #TODO: re-enable
-    // XmlElement *mainNode = parentElement->createNewChildElement("LfpLatencyProcessor");
-    // mainNode->setAttribute("numParameters", getNumParameters());
-
-    // for (int i = 0; i < getNumParameters(); ++i)
-    // {
-    //     XmlElement *parameterNode = mainNode->createNewChildElement("Parameter");
-
-    //     auto parameter = getParameterObject(i);
-    //     parameterNode->setAttribute("name", parameter->getName());
-    //     parameterNode->setAttribute("type", parameter->getParameterTypeString());
-
-    //     auto parameterValue = getParameterVar(i, currentChannel);
-
-    //     if (parameter->isBoolean())
-    //         parameterNode->setAttribute("value", (int)parameterValue);
-    //     else if (parameter->isContinuous() || parameter->isDiscrete() || parameter->isNumerical())
-    //         parameterNode->setAttribute("value", (double)parameterValue);
-    // }
 }
 
 void LfpLatencyProcessor::loadCustomParametersFromXml(XmlElement *customParamsXml)
 {
 }
-//     if (parametersAsXml == nullptr) // prevent double-loading
-//         return;
-
-//     // use parametersAsXml to restore state
-
-//     forEachXmlChildElement(*parametersAsXml, mainNode)
-//     {
-//         if (mainNode->hasTagName("LfpLatencyProcessor"))
-//         {
-//             int parameterIdx = -1;
-
-//             forEachXmlChildElement(*mainNode, parameterNode)
-//             {
-//                 if (parameterNode->hasTagName("Parameter"))
-//                 {
-//                     ++parameterIdx;
-
-//                     String parameterType = parameterNode->getStringAttribute("type");
-//                     if (parameterType == "Boolean")
-//                         setParameter(parameterIdx, parameterNode->getBoolAttribute("value"));
-//                     else if (parameterType == "Continuous" || parameterType == "Numerical")
-//                         setParameter(parameterIdx, parameterNode->getDoubleAttribute("value"));
-//                     else if (parameterType == "Discrete")
-//                         setParameter(parameterIdx, parameterNode->getIntAttribute("value"));
-//                 }
-//             }
-//         }
-//     }
-// }
 
 bool LfpLatencyProcessor::checkEventReceived()
 {
-    return eventReceived;
+    return eventReceived.load(std::memory_order_acquire);
 }
 
 void LfpLatencyProcessor::resetEventFlag()
 {
-    // eventReceived = false;
+    eventReceived.store(false, std::memory_order_release);
 }
 
 float *LfpLatencyProcessor::getdataCacheLastRow()
 {
-    float *rowPtr = (dataCache.data() + (currentTrack % DATA_CACHE_SIZE_TRACKS) * DATA_CACHE_SIZE_SAMPLES);
-    return rowPtr;
+    const uint32_t slot = currentTrack.load(std::memory_order_acquire) % DATA_CACHE_SIZE_TRACKS;
+    return dataCache.data() + static_cast<size_t>(slot) * DATA_CACHE_SIZE_SAMPLES;
 }
 
 float *LfpLatencyProcessor::getdataCacheRow(int track)
 {
-    uint32_t colIndex = (((currentTrack - track) % DATA_CACHE_SIZE_TRACKS) + DATA_CACHE_SIZE_TRACKS) % DATA_CACHE_SIZE_TRACKS;
+    if (track < 0 || track >= DATA_CACHE_SIZE_TRACKS)
+    {
+        return nullptr;
+    }
+    const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+    const uint32_t colIndex = ((ct % DATA_CACHE_SIZE_TRACKS) + DATA_CACHE_SIZE_TRACKS - static_cast<uint32_t>(track)) % DATA_CACHE_SIZE_TRACKS;
 
-    float *rowPtr = (dataCache.data() + colIndex * DATA_CACHE_SIZE_SAMPLES);
-
-    return rowPtr;
+    return dataCache.data() + static_cast<size_t>(colIndex) * DATA_CACHE_SIZE_SAMPLES;
 }
 
 int LfpLatencyProcessor::getLatencyData(int track)
 {
-    int data = spikeLocation[(((currentTrack - track) % DATA_CACHE_SIZE_TRACKS) + DATA_CACHE_SIZE_TRACKS) % DATA_CACHE_SIZE_TRACKS];
-    return data;
+    if (track < 0 || track >= DATA_CACHE_SIZE_TRACKS)
+    {
+        return 0;
+    }
+    const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+    const uint32_t colIndex = ((ct % DATA_CACHE_SIZE_TRACKS) + DATA_CACHE_SIZE_TRACKS - static_cast<uint32_t>(track)) % DATA_CACHE_SIZE_TRACKS;
+    return spikeLocation[colIndex];
 }
 
 void LfpLatencyProcessor::pushLatencyData(int latency)
 {
-    spikeLocation[currentTrack % DATA_CACHE_SIZE_TRACKS] = latency;
+    const uint32_t slot = currentTrack.load(std::memory_order_relaxed) % DATA_CACHE_SIZE_TRACKS;
+    spikeLocation[slot] = latency;
 }
 
 float *LfpLatencyProcessor::getdataCache()
 {
-    // float* rowPtr = (dataCache+currentTrack*DATA_CACHE_SIZE_SAMPLES);
     return dataCache.data();
 }
+
 int LfpLatencyProcessor::getSamplesPerSubsampleWindow()
 {
-    return samplesPerSubsampleWindow;
+    return samplesPerSubsampleWindow.load(std::memory_order_relaxed);
 }
 
 void LfpLatencyProcessor::changeParameter(int parameterID, float value)
@@ -716,59 +661,26 @@ void LfpLatencyProcessor::changeParameter(int parameterID, float value)
     switch (parameterID)
     {
     case 1:
-        samplesPerSubsampleWindow = value;
+        samplesPerSubsampleWindow.store(std::max(1, static_cast<int>(value)), std::memory_order_relaxed);
         break;
     case 2:
-        samplesAfterStimulusStart = value;
+        samplesAfterStimulusStart.store(std::clamp(static_cast<int>(value), 0, DATA_CACHE_SIZE_SAMPLES - 1), std::memory_order_relaxed);
         break;
     case 3:
-        // change current trigger chan
-        if (value >= 0 && value < 25)
-            triggerChannel_idx = value;
+        if (value >= 0)
+            triggerChannel_idx.store(static_cast<int>(value), std::memory_order_relaxed);
         break;
     case 4:
-        // change current trigger chan
-        if (value >= 0 && value < 25)
-            dataChannel_idx = value;
+        if (value >= 0)
+            dataChannel_idx.store(static_cast<int>(value), std::memory_order_relaxed);
         break;
     case 5:
-        // change current strimulus detection threshold
-        if (value >= 0)
-            stimulus_threshold = value;
+        if (value >= 0.0f)
+            stimulus_threshold.store(value, std::memory_order_relaxed);
+        break;
+    default:
         break;
     }
-    /*if (parameterID == 1)
-    {
-        samplesPerSubsampleWindow = value;
-    }
-    if (parameterID == 2)
-    {
-        samplesAfterStimulusStart = value;
-    }
-    if (parameterID == 3)
-    {
-        // change current trigger chan
-        if (value >= 0 && value < 25)
-        {
-            triggerChannel_idx = value;
-        }
-    }
-    if (parameterID == 4)
-    {
-        // change current trigger chan
-        if (value >= 0 && value < 25)
-        {
-            dataChannel_idx = value;
-        }
-    }
-    if (parameterID == 5)
-    {
-        // change current strimulus detection threshold
-        if (value >= 0)
-        {
-            stimulus_threshold = value;
-        }
-    }*/
 }
 
 int LfpLatencyProcessor::getParameterInt(int parameterID)
@@ -777,11 +689,11 @@ int LfpLatencyProcessor::getParameterInt(int parameterID)
 
     if (parameterID == 1)
     {
-        value = triggerChannel_idx;
+        value = triggerChannel_idx.load(std::memory_order_relaxed);
     }
     if (parameterID == 2)
     {
-        value = dataChannel_idx;
+        value = dataChannel_idx.load(std::memory_order_relaxed);
     }
 
     return value;

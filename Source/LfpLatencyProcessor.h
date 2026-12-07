@@ -33,13 +33,18 @@
 
 #include <Windows.h>
 #endif
-#include <string>
-
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
-#include <unordered_map>
-#include <queue>
+#include <memory>
 #include <mutex>
+#include <queue>
+#include <string>
+#include <unordered_map>
+#include <vector>
 #include "pulsePalController/ppController.h"
 
 // fifo buffer size. height in pixels of spectrogram image
@@ -67,33 +72,51 @@
 class ppController;
 struct SpikeInfo
 {
-    int spikeSampleNumber;  // the recording sample number of the spike
-    int spikeSampleLatency; // the spike time relative to the stimulus
-    float spikePeakValue;   // the peak value
-    int windowSize = 30;    // the number of samples used to identify spike
-    float threshold;        // the threshold value for the spike, used to detect
-    float stimulusVoltage;  // the stimulus voltage used to illicit the spike
-    int trackIndex;         // the track index for the stimulus (currentTrack)
+    int64_t spikeSampleNumber = 0; // the recording sample number of the spike
+    int spikeSampleLatency = 0;    // the spike time relative to the stimulus
+    float spikePeakValue = 0.0f;   // the peak value
+    int windowSize = 30;           // the number of samples used to identify spike
+    float threshold = 0.0f;        // the threshold value for the spike, used to detect
+    float stimulusVoltage = 0.0f;  // the stimulus voltage used to illicit the spike
+    int trackIndex = 0;            // the track index for the stimulus (currentTrack)
 };
 
 class SpikeGroup
 {
 public:
-    SpikeGroup() : spikeHistory(), recentHistory(10), templateSpike(), isTracking(false), isActive(false)
+    struct RecentTrial
+    {
+        bool detected = false;
+        float stimulusVoltage = 0.0f;
+    };
+
+    static constexpr size_t kRecentHistoryWindow = 10;
+
+    SpikeGroup() : spikeHistory(), recentHistory(), templateSpike(), isTracking(false), isActive(false)
     {
         spikeHistory.reserve(1000);
     };
-    // ~SpikeGroup();
 
     std::vector<SpikeInfo> spikeHistory;
-    std::deque<bool> recentHistory;
-    SpikeInfo templateSpike;         // the information used to determine the spike
-    bool isTracking;                 // is the stimulus volt being tracked?
-    bool isActive;                   // is this spike currently active
-    float stimulusVoltage50pct = -1; // the last known 50pct firing voltage
-    // const uint16 uid; // Unique identifier for the spike group #TODO: create uid
+    std::deque<RecentTrial> recentHistory;
+    SpikeInfo templateSpike;            // the information used to determine the spike
+    bool isTracking;                    // is the stimulus volt being tracked?
+    bool isActive;                      // is this spike currently active
+    float stimulusVoltage50pct = -1.0f; // the last known 50pct firing voltage
+    uint32_t lastEvaluatedTrack = 0;
 };
-class LfpLatencyProcessor : public GenericProcessor, public MultiTimer
+
+struct SpikeGroupSnapshot
+{
+    SpikeInfo templateSpike{};
+    bool isTracking = false;
+    bool isActive = false;
+    float stimulusVoltage50pct = -1.0f;
+    int recentHits = 0;
+    int recentTrials = 0;
+};
+
+class LfpLatencyProcessor : public GenericProcessor
 
 {
 public:
@@ -103,17 +126,9 @@ public:
     /** The class destructor, used to deallocate memory */
     ~LfpLatencyProcessor();
 
-    /** Indicates if the processor has a custom editor. Defaults to false */
-    // bool hasEditor() const { return true; }
     /** If the processor has a custom editor, this method must be defined to instantiate it. */
     AudioProcessorEditor *createEditor() override;
 
-    /** Optional method that informs the GUI if the processor is ready to function. If false acquisition cannot start. Defaults to true */
-    // bool isReady();
-
-    /** Convenient interface for responding to incoming events. */
-    // NOTE NOT CURRENTLY USED! Events detected in process() instead
-    // void handleEvent (const EventChannel* eventInfo, const MidiMessage& event, int sampleNum) override;
     /** Defines the functionality of the processor.
         The process method is called every time a new data buffer is available.
     */
@@ -140,19 +155,8 @@ public:
 
     virtual void createEventChannels();
 
-    // virtual void createSpikeChannels() override;
-
-    /** Optional method called every time the signal chain is refreshed or changed in any way.
-
-        Allows the processor to handle variations in the channel configuration or any other parameter
-        passed down the signal chain. The processor can also modify here the settings structure, which contains
-        information regarding the input and output channels as well as other signal related parameters. Said
-        structure shouldn't be manipulated outside of this method.
-    */
+    /** Optional method called every time the signal chain is refreshed or changed in any way. */
     void updateSettings() override;
-
-    // Channel used for the recording of spike data
-    // virtual void createSpikeChannels() override;
 
     /** Method to allow the visualizer to check eventDetection flag*/
     bool checkEventReceived();
@@ -161,32 +165,24 @@ public:
     void resetEventFlag();
 
     /**
-     Returns pointer to first element of latency track data of last (second most current) track. Equivalent to getdataCacheRow(1)
-     - Returns: pointer to first element of last (second most current) latency track
+     Returns pointer to first element of latency track data of last (second most current) track. Equivalent to getdataCacheRow(0)
      */
     float *getdataCacheLastRow();
 
     /**
-     Returns pointer to first lement of raw circular array.
-
-     - Returns: pointer to raw circular array
+     Returns pointer to first element of raw circular array.
      */
     float *getdataCache();
 
     // Sets data channel back to default
     void resetDataChannel();
 
-    // Sets trigger channle to default
+    // Sets trigger channel to default
     void resetTriggerChannel();
 
     /**
-     Returns pointer stored latency track data, one track at a time
-     - Parameter track: index of track (0 being current (earliest) track)
-
-     - Throws: 'std::out_of_range'
-                if 'track' index is out of range
-     - Returns: pointer to first element of latency track
-
+     Returns pointer to stored latency track data, one track at a time (0 being current/latest track).
+     Returns nullptr if track index is out of range.
      */
     float *getdataCacheRow(int track);
 
@@ -199,22 +195,14 @@ public:
     void pushLatencyData(int latency);
 
     int getLatencyData(int track);
-    /*
-    int windowSampleCount;
 
-    float lastWindowPeak;
+    int fifoIndex = 0;
 
-    int samplesAfterStimulus;
- */
-
-    int fifoIndex;
-
-    uint32_t currentTrack;
-    int currentSample;
+    std::atomic<uint32_t> currentTrack{0};
+    int currentSample = 0;
 
     // debug
     float getParameterFloat(int parameterID);
-    // Result makingFile;
 
     // Functions used to save data
     void addMessage(std::string message);
@@ -224,7 +212,7 @@ public:
     void addSpikeGroup(SpikeInfo templateSpike, bool isSelected = false);
     void removeSpikeGroup(int i);
 
-    SpikeGroup *getSpikeGroup(int i);
+    bool getSpikeGroupSnapshot(int i, SpikeGroupSnapshot &out);
     int getSpikeGroupCount();
     int getSelectedSpike();
     void setSelectedSpike(int i);
@@ -244,51 +232,46 @@ public:
     float getTrackingDecreaseRate();
     void setTrackingDecreaseRate(float sv);
 
-    ppController *pulsePalController;
+    std::unique_ptr<ppController> pulsePalController;
 
 private:
     friend class ppController;
-    float stimulusVoltage = 0;
+    float stimulusVoltage = 0.0f;
 
-    float trackingIncreaseRate = 0.01;
-    float trackingDecreaseRate = 0.01;
+    std::atomic<float> trackingIncreaseRate{0.01f};
+    std::atomic<float> trackingDecreaseRate{0.01f};
     // debug
-    float lastReceivedDACPulse;
+    float lastReceivedDACPulse = 0.0f;
 
-    int dataChannel_idx;
-    int triggerChannel_idx;
+    std::atomic<int> dataChannel_idx{0};
+    std::atomic<int> triggerChannel_idx{0};
 
-    int triggerChannel_threshold;
+    int triggerChannel_threshold = 0;
 
-    void timerCallback(int timerID) override;
-
-    void trackSpikes(); // updates the currently tracked spike group
+    void trackSpikes(uint32_t ct); // updates the currently tracked spike group
     void trackThreshold();
 
     std::vector<SpikeGroup> spikeGroups; // The groups of spikes that have been traced
     std::mutex spikeGroups_mutex;
 
-    std::vector<float> dataCache; // TODO convert to vector.
-    std::vector<int> dataCacheTimestamps;
-    int spikeLocation[DATA_CACHE_SIZE_TRACKS];
+    std::vector<float> dataCache;
+    std::vector<int64_t> dataCacheTimestamps;
+    int spikeLocation[DATA_CACHE_SIZE_TRACKS] = {};
 
-    bool eventReceived;
+    std::atomic<bool> eventReceived{false};
+    int refractorySamplesRemaining = 0;
 
-    EventChannel *pulsePalEventPtr;
-    EventChannel *spikeEventPtr;
+    EventChannel *pulsePalEventPtr = nullptr;
+    EventChannel *spikeEventPtr = nullptr;
 
-    // int currentSample;
+    std::atomic<int> samplesPerSubsampleWindow{60};
+    std::atomic<int> samplesAfterStimulusStart{0};
 
-    int samplesPerSubsampleWindow;
+    int peakThreshold = 0;
 
-    // int currentTrack;
+    std::atomic<float> stimulus_threshold{2.5f};
 
-    int peakThreshold;
-
-    int samplesAfterStimulusStart;
-
-    float stimulus_threshold;
-
+    std::mutex messageQueue_mutex;
     std::queue<String> messages;
     std::queue<String> spikes;
 

@@ -1,6 +1,6 @@
-#include "UStepper.h";
+#include "UStepper.h"
 
-#ifdef _WINDOWS_
+#ifdef _WIN32
 #include <windows.h>
 #else
 
@@ -14,28 +14,33 @@ UStepper::UStepper()
 
 UStepper::~UStepper()
 {
+    if (connected)
+    {
+        serial.close();
+        connected = false;
+    }
 }
 
 void UStepper::initialize()
 {
-
+    connected = false;
     std::cout << "Searching for UStepper..." << std::endl;
 
     vector<ofSerialDeviceInfo> devices = serial.getDeviceList();
 
-    string path, name;
-
-    for (int i = 0; i < devices.size(); i++) //AB 29/9/17: cycle through devices to find PulsePal
+    for (size_t i = 0; i < devices.size(); i++)
     {
-        int id = devices[i].getDeviceID();
-        path = devices[i].getDevicePath();
-        name = devices[i].getDeviceName();
+        const int id = devices[i].getDeviceID();
+        const string name = devices[i].getDeviceName();
 
         std::cout << "    looking on " << name << std::endl;
-        serial.setup(id, 19200);
-        //Sleep(1000);
-        if (isConnected())
+        if (!serial.setup(id, 19200))
         {
+            continue;
+        }
+        if (probeDevice())
+        {
+            connected = true;
             std::cout << "uStepper connected on port: " << name << std::endl;
             return;
         }
@@ -43,32 +48,47 @@ void UStepper::initialize()
     }
 }
 
-bool UStepper::isConnected()
+bool UStepper::probeDevice()
 {
-    Sleep(5000);
-    unsigned char handshakeMessage[6] = {'V', '\n', 'V', '\n', 'V', '\n'};
-    auto written = serial.writeBytes(handshakeMessage, 6);
-    //serial.flush();
-    Sleep(1000);
-
-    uint8_t responseBytes[5] = {0};
-    auto read = serial.readBytes(responseBytes, 5);
-    serial.flush();
-    if (responseBytes[0] == '1')
+    unsigned char handshakeMessage[2] = {'V', '\n'};
+    for (int attempt = 0; attempt < 30; ++attempt)
     {
-        std::cout << "Found UStepper! " << std::endl;
-        return true;
+        if (attempt % 4 == 0)
+        {
+            serial.writeBytes(handshakeMessage, 2);
+        }
+        Sleep(50);
+        if (serial.available() > 0)
+        {
+            uint8_t responseBytes[16] = {0};
+            const int nRead = serial.readBytes(responseBytes, sizeof(responseBytes));
+            if (nRead > 0 && responseBytes[0] == '1')
+            {
+                serial.flush();
+                std::cout << "Found UStepper!" << std::endl;
+                return true;
+            }
+        }
     }
 
+    serial.flush();
     return false;
+}
+
+bool UStepper::isConnected() const
+{
+    return connected;
 }
 
 void UStepper::setPosition(float voltage)
 {
+    if (!connected)
+        return;
+
     std::string str_message = ("S" + std::to_string(voltage) + "\n");
-    uint8_t *message = (uint8_t *)str_message.c_str();
-    int response = serial.writeBytes(message, str_message.length());
-    while (serial.available())
+    uint8_t *message = reinterpret_cast<uint8_t *>(str_message.data());
+    serial.writeBytes(message, static_cast<int>(str_message.length()));
+    while (serial.available() > 0)
     {
         serial.readByte();
     }
@@ -76,10 +96,11 @@ void UStepper::setPosition(float voltage)
 
 void UStepper::setRelativePosition(float voltage)
 {
+    if (!connected)
+        return;
+
     std::string str_message = ("D" + std::to_string(voltage) + "\n");
-    uint8_t *message = (uint8_t *)str_message.c_str();
-    int response = serial.writeBytes(message, str_message.length());
-    //Sleep(1000);
-    //serial.drain();
+    uint8_t *message = reinterpret_cast<uint8_t *>(str_message.data());
+    serial.writeBytes(message, static_cast<int>(str_message.length()));
     serial.flush();
 }

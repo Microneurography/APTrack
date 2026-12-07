@@ -26,21 +26,11 @@
 
 #include "LfpLatencySpectrogramControlPanel.h"
 
-ScopedPointer<LfpLatencyLabelHorizontalSlider> LfpLatencySpectrogramControlPanel::imageThreshold;      // = new LfpLatencyLabelVerticalSlider("Image Threshold")
-ScopedPointer<LfpLatencyLabelTextEditor> LfpLatencySpectrogramControlPanel::highImageThreshold;        // = new LfpLatencyLabelTextEditor("High Image Threshold")
-ScopedPointer<LfpLatencyLabelTextEditor> LfpLatencySpectrogramControlPanel::detectionThreshold;        // = new LfpLatencyLabelTextEditor("Detection Threshold")
-ScopedPointer<LfpLatencyLabelTextEditor> LfpLatencySpectrogramControlPanel::lowImageThreshold;         // = new LfpLatencyLabelTextEditor("Low Image Threshold")
-ScopedPointer<LfpLatencyLabelSlider> LfpLatencySpectrogramControlPanel::subsamplesPerWindowSlider;     // = new LfpLatencyLabelSlider("Subsamples Per Window")
-ScopedPointer<LfpLatencyLabelSlider> LfpLatencySpectrogramControlPanel::startingSampleSlider;          // = new LfpLatencyLabelSlider("Starting Sample")
-ScopedPointer<LfpLatencyLabelSlider> LfpLatencySpectrogramControlPanel::conductionDistanceSlider;      // = new LfpLatencyLabelSlider("Conduction Distance")
-ScopedPointer<LfpLatencyLabelSliderNoTextBox> LfpLatencySpectrogramControlPanel::searchBoxWidthSlider; // = new LfpLatencyLabelSlider("Conduction Distance")
-
 LfpLatencySpectrogramControlPanel::LfpLatencySpectrogramControlPanel(LfpLatencyProcessorVisualizerContentComponent *content)
 {
-    outline = new GroupComponent("Color control");
+    outline = std::make_unique<GroupComponent>("Color control");
 
-    // #TODO: convert to horizontal
-    imageThreshold = new LfpLatencyLabelHorizontalSlider("Image Threshold");
+    imageThreshold = std::make_unique<LfpLatencyLabelHorizontalSlider>("Image Threshold");
     if (content->getExtendedColorScale())
     {
         imageThreshold->setSliderRange(0, 10, 0);
@@ -50,51 +40,49 @@ LfpLatencySpectrogramControlPanel::LfpLatencySpectrogramControlPanel(LfpLatencyP
         imageThreshold->setSliderRange(0, 100, 0);
     }
     imageThreshold->addSliderListener(content);
-    imageThreshold->setSliderMaxValue(content->getHighImageThreshold());
-    imageThreshold->setSliderValue(content->getDetectionThreshold());
-    imageThreshold->setSliderMinValue(content->getLowImageThreshold());
+    imageThreshold->setSliderMaxValue(content->getHighImageThreshold(), juce::dontSendNotification);
+    imageThreshold->setSliderValue(content->getDetectionThreshold(), juce::dontSendNotification);
+    imageThreshold->setSliderMinValue(content->getLowImageThreshold(), juce::dontSendNotification);
 
-    highImageThreshold = new LfpLatencyLabelTextEditor("High Image Threshold");
+    highImageThreshold = std::make_unique<LfpLatencyLabelTextEditor>("High Image Threshold");
     highImageThreshold->setTextEditorText(String(imageThreshold->getSliderMaximum()) + " uV");
-    detectionThreshold = new LfpLatencyLabelTextEditor("Detection Threshold");
+    detectionThreshold = std::make_unique<LfpLatencyLabelTextEditor>("Detection Threshold");
     detectionThreshold->setTextEditorText(String(imageThreshold->getSliderValue()) + " uV");
-    lowImageThreshold = new LfpLatencyLabelTextEditor("Low Image Threshold");
+    lowImageThreshold = std::make_unique<LfpLatencyLabelTextEditor>("Low Image Threshold");
     lowImageThreshold->setTextEditorText(String(imageThreshold->getSliderMinimum()) + " uV");
 
-    subsamplesPerWindowSlider = new LfpLatencyLabelSlider("Subsamples Per Window");
-    int maxSubsample = std::round(DATA_CACHE_SIZE_SAMPLES / SPECTROGRAM_HEIGHT); // TODO: remove constants
+    subsamplesPerWindowSlider = std::make_unique<LfpLatencyLabelSlider>("Subsamples Per Window");
+    int maxSubsample = std::round(DATA_CACHE_SIZE_SAMPLES / SPECTROGRAM_HEIGHT);
     subsamplesPerWindowSlider->setSliderRange(1, maxSubsample, 1);
     subsamplesPerWindowSlider->addSliderListener(content);
-    subsamplesPerWindowSlider->setSliderValue(content->getSubsamplesPerWindow()); // TODO: not sure we need this for initialisation
+    subsamplesPerWindowSlider->setSliderValue(content->getSubsamplesPerWindow(), juce::dontSendNotification);
 
-    startingSampleSlider = new LfpLatencyLabelSlider("Starting Sample");
+    startingSampleSlider = std::make_unique<LfpLatencyLabelSlider>("Starting Sample");
     startingSampleSlider->setSliderRange(0, 30000, 1);
     startingSampleSlider->addSliderListener(content);
-    startingSampleSlider->setSliderValue(content->getStartingSample());
+    startingSampleSlider->setSliderValue(content->getStartingSample(), juce::dontSendNotification);
 
-    // TODO: conduction distance not used?
-    conductionDistanceSlider = new LfpLatencyLabelSlider("Conduction Distance");
+    conductionDistanceSlider = std::make_unique<LfpLatencyLabelSlider>("Conduction Distance");
     conductionDistanceSlider->setSliderRange(0, 2000, 1);
     conductionDistanceSlider->addSliderListener(content);
 
-    this->searchBoxWidthSlider = new LfpLatencyLabelSliderNoTextBox("Search Box Width");
-    this->searchBoxWidthSlider->setSliderRange(1, 1000, 10);
-    this->searchBoxWidthSlider->addSliderListener(content);
-    this->searchBoxWidthSlider->setSliderValue(3);
+    searchBoxWidthSlider = std::make_unique<LfpLatencyLabelSliderNoTextBox>("Search Box Width");
+    searchBoxWidthSlider->setSliderRange(1, 1000, 10);
+    searchBoxWidthSlider->addSliderListener(content);
+    searchBoxWidthSlider->setSliderValue(3, juce::dontSendNotification);
 
-    addAndMakeVisible(outline);
-    addAndMakeVisible(imageThreshold);
-    addAndMakeVisible(highImageThreshold);
-    addAndMakeVisible(detectionThreshold);
-    addAndMakeVisible(lowImageThreshold);
-    addAndMakeVisible(subsamplesPerWindowSlider);
-    addAndMakeVisible(startingSampleSlider);
-    addAndMakeVisible(searchBoxWidthSlider);
+    addAndMakeVisible(outline.get());
+    addAndMakeVisible(imageThreshold.get());
+    addAndMakeVisible(highImageThreshold.get());
+    addAndMakeVisible(detectionThreshold.get());
+    addAndMakeVisible(lowImageThreshold.get());
+    addAndMakeVisible(subsamplesPerWindowSlider.get());
+    addAndMakeVisible(startingSampleSlider.get());
+    addAndMakeVisible(searchBoxWidthSlider.get());
 }
 
 void LfpLatencySpectrogramControlPanel::resized()
 {
-    // https://docs.juce.com/master/tutorial_rectangle_advanced.html
     auto area = getLocalBounds();
     outline->setBounds(area);
 
@@ -108,15 +96,10 @@ void LfpLatencySpectrogramControlPanel::resized()
     auto sliderWidth = getWidth() / 3;
     imageThreshold->setBounds(area.removeFromRight(sliderWidth));
 
-    auto textItemHeight = area.getHeight() * 0.1;
-    // highImageThreshold->setBounds(area.removeFromTop(textItemHeight));
-    // detectionThreshold->setBounds(area.removeFromTop(textItemHeight));
-    // lowImageThreshold->setBounds(area.removeFromTop(textItemHeight));
-
-    auto sliderItemHeight = area.getWidth() / 3.0;
+    auto sliderItemHeight = area.getWidth() / 3;
     subsamplesPerWindowSlider->setBounds(area.removeFromLeft(sliderItemHeight));
     startingSampleSlider->setBounds(area.removeFromLeft(sliderItemHeight));
-    this->searchBoxWidthSlider->setBounds(area.removeFromLeft(sliderItemHeight));
+    searchBoxWidthSlider->setBounds(area.removeFromLeft(sliderItemHeight));
 }
 
 void LfpLatencySpectrogramControlPanel::setImageThresholdRange(double newMinimum, double newMaximum, double newInterval)
@@ -139,14 +122,14 @@ void LfpLatencySpectrogramControlPanel::setLowImageThresholdText(const String &n
     lowImageThreshold->setTextEditorText(newText);
 }
 
-void LfpLatencySpectrogramControlPanel::setStartingSampleValue(double newValue)
+void LfpLatencySpectrogramControlPanel::setStartingSampleValue(double newValue, juce::NotificationType notification)
 {
-    startingSampleSlider->setSliderValue(newValue);
+    startingSampleSlider->setSliderValue(newValue, notification);
 }
 
-void LfpLatencySpectrogramControlPanel::setSubsamplesPerWindowValue(double newValue)
+void LfpLatencySpectrogramControlPanel::setSubsamplesPerWindowValue(double newValue, juce::NotificationType notification)
 {
-    subsamplesPerWindowSlider->setSliderValue(newValue);
+    subsamplesPerWindowSlider->setSliderValue(newValue, notification);
 }
 
 double LfpLatencySpectrogramControlPanel::getSubsamplesPerWindowValue() const
@@ -166,7 +149,7 @@ double LfpLatencySpectrogramControlPanel::getSubsamplesPerWindowMinimum() const
 
 void LfpLatencySpectrogramControlPanel::changeSubsamplesPerWindowValue(double deltaValue)
 {
-    setSubsamplesPerWindowValue(getSubsamplesPerWindowValue() + deltaValue);
+    setSubsamplesPerWindowValue(getSubsamplesPerWindowValue() + deltaValue, juce::sendNotificationSync);
 }
 
 double LfpLatencySpectrogramControlPanel::getStartingSampleValue() const
@@ -186,34 +169,35 @@ double LfpLatencySpectrogramControlPanel::getStartingSampleMinimum() const
 
 void LfpLatencySpectrogramControlPanel::changeStartingSampleValue(double deltaValue)
 {
-    setStartingSampleValue(getStartingSampleValue() + deltaValue);
+    setStartingSampleValue(getStartingSampleValue() + deltaValue, juce::sendNotificationSync);
 }
 
 double LfpLatencySpectrogramControlPanel::getImageThresholdMaxValue() const
 {
     return imageThreshold->getSliderMaxValue();
 }
-void LfpLatencySpectrogramControlPanel::setDetectionThresholdValue(double newValue)
+
+void LfpLatencySpectrogramControlPanel::setDetectionThresholdValue(double newValue, juce::NotificationType notification)
 {
     if (newValue > imageThreshold->getSliderMaxValue())
     {
-        imageThreshold->setSliderMaxValue(newValue);
+        imageThreshold->setSliderMaxValue(newValue, notification);
     }
     if (newValue < imageThreshold->getSliderMinValue())
     {
-        imageThreshold->setSliderMinValue(newValue);
+        imageThreshold->setSliderMinValue(newValue, notification);
     }
-    imageThreshold->setSliderValue(newValue);
+    imageThreshold->setSliderValue(newValue, notification);
 }
 
-void LfpLatencySpectrogramControlPanel::setImageThresholdMaxValue(double newValue)
+void LfpLatencySpectrogramControlPanel::setImageThresholdMaxValue(double newValue, juce::NotificationType notification)
 {
-    imageThreshold->setSliderMaxValue(newValue);
+    imageThreshold->setSliderMaxValue(newValue, notification);
 }
 
 void LfpLatencySpectrogramControlPanel::changeImageThresholdMaxValue(double deltaValue)
 {
-    setImageThresholdMaxValue(getImageThresholdMaxValue() + deltaValue);
+    setImageThresholdMaxValue(getImageThresholdMaxValue() + deltaValue, juce::sendNotificationSync);
 }
 
 double LfpLatencySpectrogramControlPanel::getImageThresholdMinValue() const
@@ -221,14 +205,14 @@ double LfpLatencySpectrogramControlPanel::getImageThresholdMinValue() const
     return imageThreshold->getSliderMinValue();
 }
 
-void LfpLatencySpectrogramControlPanel::setImageThresholdMinValue(double newValue)
+void LfpLatencySpectrogramControlPanel::setImageThresholdMinValue(double newValue, juce::NotificationType notification)
 {
-    imageThreshold->setSliderMinValue(newValue);
+    imageThreshold->setSliderMinValue(newValue, notification);
 }
 
 void LfpLatencySpectrogramControlPanel::changeImageThresholdMinValue(double deltaValue)
 {
-    setImageThresholdMinValue(getImageThresholdMinValue() + deltaValue);
+    setImageThresholdMinValue(getImageThresholdMinValue() + deltaValue, juce::sendNotificationSync);
 }
 
 double LfpLatencySpectrogramControlPanel::getImageThresholdMaximum() const
@@ -240,16 +224,8 @@ double LfpLatencySpectrogramControlPanel::getImageThresholdMinimum() const
 {
     return imageThreshold->getSliderMinimum();
 }
-void LfpLatencySpectrogramControlPanel::setSearchBoxWidthValue(double newValue)
-{
-    searchBoxWidthSlider->setSliderValue(newValue);
-}
 
-void LfpLatencySpectrogramControlPanel::loadParameters(const std::map<String, String> &newParameters)
+void LfpLatencySpectrogramControlPanel::setSearchBoxWidthValue(double newValue, juce::NotificationType notification)
 {
-    imageThreshold->setSliderValue(newParameters.at("Image Threshold").getDoubleValue());
-    subsamplesPerWindowSlider->setSliderValue(newParameters.at("Subsamples Per Window").getDoubleValue());
-    startingSampleSlider->setSliderValue(newParameters.at("Starting Sample").getDoubleValue());
-    conductionDistanceSlider->setSliderValue(newParameters.at("Conduction Distance").getDoubleValue());
-    searchBoxWidthSlider->setSliderValue(newParameters.at("Searchbox width").getDoubleValue());
+    searchBoxWidthSlider->setSliderValue(newValue, notification);
 }

@@ -28,6 +28,7 @@
 #define LFPLATENCYSPECTROGRAMCONTROLPANEL_H
 
 #include <EditorHeaders.h>
+#include <memory>
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
 #include "LfpLatencyElements.h"
 
@@ -49,8 +50,8 @@ public:
     void setDetectionThresholdText(const String &newText);
     void setLowImageThresholdText(const String &newText);
 
-    void setStartingSampleValue(double newValue);
-    void setSubsamplesPerWindowValue(double newValue);
+    void setStartingSampleValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
+    void setSubsamplesPerWindowValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     double getSubsamplesPerWindowValue() const;
     double getSubsamplesPerWindowMaximum() const;
     double getSubsamplesPerWindowMinimum() const;
@@ -60,31 +61,29 @@ public:
     double getStartingSampleMinimum() const;
     void changeStartingSampleValue(double deltaValue);
     double getImageThresholdMaxValue() const;
-    void setImageThresholdMaxValue(double newValue);
+    void setImageThresholdMaxValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     void changeImageThresholdMaxValue(double deltaValue);
     double getImageThresholdMinValue() const;
-    void setImageThresholdMinValue(double newValue);
+    void setImageThresholdMinValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
     void changeImageThresholdMinValue(double deltaValue);
     double getImageThresholdMaximum() const;
     double getImageThresholdMinimum() const;
-    void setDetectionThresholdValue(double newValue);
-    void setSearchBoxWidthValue(double newValue);
-
-    static void loadParameters(const std::map<String, String> &newParameters);
+    void setDetectionThresholdValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
+    void setSearchBoxWidthValue(double newValue, juce::NotificationType notification = juce::dontSendNotification);
 
 private:
-    ScopedPointer<GroupComponent> outline;
+    std::unique_ptr<GroupComponent> outline;
 
-    static ScopedPointer<LfpLatencyLabelHorizontalSlider> imageThreshold;
+    std::unique_ptr<LfpLatencyLabelHorizontalSlider> imageThreshold;
 
-    static ScopedPointer<LfpLatencyLabelTextEditor> highImageThreshold;
-    static ScopedPointer<LfpLatencyLabelTextEditor> detectionThreshold;
-    static ScopedPointer<LfpLatencyLabelTextEditor> lowImageThreshold;
+    std::unique_ptr<LfpLatencyLabelTextEditor> highImageThreshold;
+    std::unique_ptr<LfpLatencyLabelTextEditor> detectionThreshold;
+    std::unique_ptr<LfpLatencyLabelTextEditor> lowImageThreshold;
 
-    static ScopedPointer<LfpLatencyLabelSlider> subsamplesPerWindowSlider;
-    static ScopedPointer<LfpLatencyLabelSlider> startingSampleSlider;
-    static ScopedPointer<LfpLatencyLabelSlider> conductionDistanceSlider;
-    static ScopedPointer<LfpLatencyLabelSliderNoTextBox> searchBoxWidthSlider;
+    std::unique_ptr<LfpLatencyLabelSlider> subsamplesPerWindowSlider;
+    std::unique_ptr<LfpLatencyLabelSlider> startingSampleSlider;
+    std::unique_ptr<LfpLatencyLabelSlider> conductionDistanceSlider;
+    std::unique_ptr<LfpLatencyLabelSliderNoTextBox> searchBoxWidthSlider;
 };
 
 #endif

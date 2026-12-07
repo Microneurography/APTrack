@@ -93,9 +93,9 @@ double LfpLatencyLabelSlider::getSliderMinimum() const
     return slider->getMinimum();
 }
 
-void LfpLatencyLabelSlider::setSliderValue(double newValue)
+void LfpLatencyLabelSlider::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue, juce::NotificationType::dontSendNotification);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelSlider::getSliderValue() const
@@ -146,9 +146,9 @@ double LfpLatencyLabelHorizontalSlider::getSliderMinimum() const
     return slider->getMinimum();
 }
 
-void LfpLatencyLabelHorizontalSlider::setSliderValue(double newValue)
+void LfpLatencyLabelHorizontalSlider::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelHorizontalSlider::getSliderValue() const
@@ -156,9 +156,9 @@ double LfpLatencyLabelHorizontalSlider::getSliderValue() const
     return slider->getValue();
 }
 
-void LfpLatencyLabelHorizontalSlider::setSliderMaxValue(double newValue)
+void LfpLatencyLabelHorizontalSlider::setSliderMaxValue(double newValue, juce::NotificationType notification)
 {
-    slider->setMaxValue(newValue);
+    slider->setMaxValue(newValue, notification);
 }
 
 double LfpLatencyLabelHorizontalSlider::getSliderMaxValue() const
@@ -166,9 +166,9 @@ double LfpLatencyLabelHorizontalSlider::getSliderMaxValue() const
     return slider->getMaxValue();
 }
 
-void LfpLatencyLabelHorizontalSlider::setSliderMinValue(double newValue)
+void LfpLatencyLabelHorizontalSlider::setSliderMinValue(double newValue, juce::NotificationType notification)
 {
-    slider->setMinValue(newValue);
+    slider->setMinValue(newValue, notification);
 }
 
 double LfpLatencyLabelHorizontalSlider::getSliderMinValue() const
@@ -304,9 +304,9 @@ void LfpLatencyLabelSliderNoTextBox::addSliderListener(Slider::Listener *listene
     slider->addListener(listener);
 }
 
-void LfpLatencyLabelSliderNoTextBox::setSliderValue(double newValue)
+void LfpLatencyLabelSliderNoTextBox::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelSliderNoTextBox::getSliderValue() const
@@ -333,8 +333,6 @@ void LfpLatencyLabelLinearVerticalSliderNoTextBox::resized()
     auto area = getLocalBounds();
     auto sliderWidth = 15;
     slider->setBounds(area.removeFromLeft(sliderWidth));
-    // auto labelHeight = 24;
-    // label->setBounds(area.removeFromBottom(labelHeight));
 }
 
 void LfpLatencyLabelLinearVerticalSliderNoTextBox::setSliderRange(double newMinimum, double newMaximum, double newInterval)
@@ -347,9 +345,9 @@ void LfpLatencyLabelLinearVerticalSliderNoTextBox::addSliderListener(Slider::Lis
     slider->addListener(listener);
 }
 
-void LfpLatencyLabelLinearVerticalSliderNoTextBox::setSliderValue(double newValue)
+void LfpLatencyLabelLinearVerticalSliderNoTextBox::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue, juce::NotificationType::dontSendNotification);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelLinearVerticalSliderNoTextBox::getSliderValue() const
@@ -363,8 +361,6 @@ LfpLatencySearchBox::LfpLatencySearchBox(const LfpLatencyProcessorVisualizerCont
 
 void LfpLatencySearchBox::paint(Graphics &g)
 {
-    // Ideally this would map directly to the same scaling as the visualizer window. move back into original render?
-
     Colour colour;
     float x, y, width, height;
     std::tie(x, y, width, height, colour) = content.getSearchBoxInfo();
@@ -373,14 +369,9 @@ void LfpLatencySearchBox::paint(Graphics &g)
     auto area = getLocalBounds().toFloat();
     x = jmap(x, 0.0f, (float)spectrogram.getImageWidth(), area.getX(), area.getRight());
     width = jmap(width, 0.0f, (float)spectrogram.getImageWidth(), area.getX(), area.getRight());
-    // this is very confusing. it also doesn't work as the range of the slider isn't from 0->top of image. this leads to a small (and annoying) offset.
     y = jmap(y, 0.0f, (float)spectrogram.getImageHeight(), area.getY(), area.getBottom());
-    height = jmap(height, 0.0f, (float)spectrogram.getImageHeight() * content.getSubsamplesPerWindow(), area.getY(), area.getBottom());
+    height = jmap(height, 0.0f, (float)spectrogram.getImageHeight() * std::max(1, content.getSubsamplesPerWindow()), area.getY(), area.getBottom());
 
-    auto cornerSize = 1;
-    auto lineThickness = 2;
     g.fillRect(x, y - (height / 2), width * 2, 2.0f);
     g.fillRect(x, y + (height / 2), width * 2, 2.0f);
-    // g.drawLine(x,y+(height/2),x+width,y+(height/2));
-    // g.drawRoundedRectangle(x, y-(height/2), width, height, cornerSize, lineThickness);
 }

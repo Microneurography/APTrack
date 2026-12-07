@@ -7,16 +7,17 @@
 class UStepper
 {
 public:
-UStepper();
-~UStepper();
-void initialize();
-bool isConnected();
-void setPosition(float voltage);
-void setRelativePosition(float voltage);
+    UStepper();
+    ~UStepper();
+    void initialize();
+    bool isConnected() const;
+    void setPosition(float voltage);
+    void setRelativePosition(float voltage);
 
 private:
-ofSerial serial;
-
+    bool probeDevice();
+    ofSerial serial;
+    bool connected = false;
 };
 
 #endif

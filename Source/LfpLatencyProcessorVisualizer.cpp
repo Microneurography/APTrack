@@ -25,16 +25,16 @@
 
 #include "LfpLatencyProcessorVisualizer.h"
 #include "LfpLatencyProcessor.h"
+#include <iomanip>
+#include <sstream>
 
 LfpLatencyProcessorVisualizer::LfpLatencyProcessorVisualizer(LfpLatencyProcessor *processor_pointer)
     : Visualizer(processor_pointer), content(processor_pointer)
 {
-    // m_contentLookAndFeel = new LOOKANDFEELCLASSNAME();
-    // content.setLookAndFeel (m_contentLookAndFeel);
     addAndMakeVisible(&content);
 
-    // Set Visualizer refresh rate
-    refreshRate = 100; // 5 Hz default refresh rate
+    // Set Visualizer refresh rate (20 Hz)
+    refreshRate = 20;
 
     startCallbacks();
 
@@ -45,12 +45,11 @@ LfpLatencyProcessorVisualizer::LfpLatencyProcessorVisualizer(LfpLatencyProcessor
 LfpLatencyProcessorVisualizer::~LfpLatencyProcessorVisualizer()
 {
     processor = nullptr;
-    stopCallbacks(); // MM For the time being...
+    stopCallbacks();
 }
 
 void LfpLatencyProcessorVisualizer::resized()
 {
-    std::cout << "LfpLatencyProcessorVisualizer::resized" << std::endl;
     content.setBounds(getLocalBounds());
 }
 
@@ -60,20 +59,18 @@ void LfpLatencyProcessorVisualizer::refreshState()
 
 void LfpLatencyProcessorVisualizer::updateSettings()
 {
+    if (processor == nullptr)
+    {
+        return;
+    }
 
-    // Get number of availiable channels and update label
-    int numAvailiableChannels = processor->getTotalContinuousChannels(); // processor->getTotalDataChannels();
+    int numAvailiableChannels = processor->getTotalContinuousChannels();
 
-    std::cout << "LfpLatencyProcessorVisualizer::numAvailiableChannels" << numAvailiableChannels << std::endl;
-
-    // Populate combobox with new channels, keep current selection if availiable
-    //  get current selection
     int last_triggerChannelId = content.triggerChannelComboBox->getSelectedId();
     int last_dataChannelID = content.dataChannelComboBox->getSelectedId();
 
-    // Clear old values and repopulate combobox
-    content.triggerChannelComboBox->clear();
-    content.dataChannelComboBox->clear();
+    content.triggerChannelComboBox->clear(juce::dontSendNotification);
+    content.dataChannelComboBox->clear(juce::dontSendNotification);
 
     content.triggerChannelComboBox->addSectionHeading("Trigger");
     content.dataChannelComboBox->addSectionHeading("Data");
@@ -83,36 +80,25 @@ void LfpLatencyProcessorVisualizer::updateSettings()
         auto datastream = processor->getContinuousChannel(ii);
         content.triggerChannelComboBox->addItem(datastream->getName(), ii + 1);
         content.dataChannelComboBox->addItem(datastream->getName(), ii + 1);
-        // if (processor->getDataStream(ii)->get->getChannelType() == DataChannel::HEADSTAGE_CHANNEL)
-        // {
-        // 	content.triggerChannelComboBox->addItem("CH" + String(ii + 1), ii + 1);
-        // 	content.dataChannelComboBox->addItem("CH" + String(ii + 1), ii + 1);
-        // }
-        // else if (processor->getDataChannel(ii)->getChannelType() == DataChannel::ADC_CHANNEL)
-        // {
-        // 	content.triggerChannelComboBox->addItem("ADC" + String(ii + 1), ii + 1);
-        // 	//content.dataChannelComboBox->addItem("ADC" + String(ii + 1), ii + 1);
-        // }
     }
-    // If channel still availaible, keep selection, otherwise no don't select anything
-    // Trigger chanel combobox
-    if (content.triggerChannelComboBox->getNumItems() <= last_triggerChannelId)
+
+    if (last_triggerChannelId > 0 && last_triggerChannelId <= numAvailiableChannels)
     {
-        content.triggerChannelComboBox->setSelectedId(last_triggerChannelId);
+        content.triggerChannelComboBox->setSelectedId(last_triggerChannelId, juce::dontSendNotification);
     }
     else
     {
-        content.triggerChannelComboBox->setSelectedId(0);
+        content.triggerChannelComboBox->setSelectedId(0, juce::dontSendNotification);
         processor->resetTriggerChannel();
     }
-    // data channel combobox
-    if (content.dataChannelComboBox->getNumItems() <= last_dataChannelID)
+
+    if (last_dataChannelID > 0 && last_dataChannelID <= numAvailiableChannels)
     {
-        content.dataChannelComboBox->setSelectedId(last_dataChannelID);
+        content.dataChannelComboBox->setSelectedId(last_dataChannelID, juce::dontSendNotification);
     }
     else
     {
-        content.triggerChannelComboBox->setSelectedId(0);
+        content.dataChannelComboBox->setSelectedId(0, juce::dontSendNotification);
         processor->resetDataChannel();
     }
 }
@@ -134,81 +120,92 @@ void LfpLatencyProcessorVisualizer::endAnimation()
 
 void LfpLatencyProcessorVisualizer::timerCallback()
 {
+    if (processor == nullptr)
+    {
+        return;
+    }
 
-    // #TODO: properly define the parameters (for easy save/load)
-    // #TODO: Why is this calle deach time the page refreshes?
-    // #TODO: move away from this methodology.
+    processor->changeParameter(1, static_cast<float>(content.subsamplesPerWindow));
+    processor->changeParameter(2, static_cast<float>(content.startingSample));
 
-    processor->changeParameter(1, content.subsamplesPerWindow);
-    processor->changeParameter(2, content.startingSample);
-    processor->changeParameter(3, content.triggerChannelComboBox->getSelectedId() - 1);  // pass channel Id -1 = channel index
-    processor->changeParameter(4, content.dataChannelComboBox->getSelectedId() - 1);     // pass channel Id -1 = channel index
-    processor->changeParameter(5, content.rightMiddlePanel->getTriggerThresholdValue()); // pass channel Id -1 = channel index
+    const int trigSelectedId = content.triggerChannelComboBox->getSelectedId();
+    if (trigSelectedId > 0)
+    {
+        processor->changeParameter(3, static_cast<float>(trigSelectedId - 1));
+    }
 
-    // update spike tracking details
-    content.stimulusVoltageSlider->setValue(processor->pulsePalController->getStimulusVoltage(), juce::NotificationType::dontSendNotification);
-    content.stimulusVoltage_text->setText(std::to_string(content.stimulusVoltageSlider->getValue()));
+    const int dataSelectedId = content.dataChannelComboBox->getSelectedId();
+    if (dataSelectedId > 0)
+    {
+        processor->changeParameter(4, static_cast<float>(dataSelectedId - 1));
+    }
 
-    content.stimulusVoltageSlider->setMaxValue(processor->pulsePalController->getMaxStimulusVoltage(), juce::NotificationType::dontSendNotification);
-    content.stimulusVoltageMax_text->setText(std::to_string(content.stimulusVoltageSlider->getMaxValue()));
+    processor->changeParameter(5, static_cast<float>(content.rightMiddlePanel->getTriggerThresholdValue()));
 
-    content.stimulusVoltageSlider->setMinValue(processor->pulsePalController->getMinStimulusVoltage(), juce::NotificationType::dontSendNotification);
-    content.stimulusVoltageMin_text->setText(std::to_string(content.stimulusVoltageSlider->getMinValue()));
+    if (processor->pulsePalController)
+    {
+        const float sv = processor->pulsePalController->getStimulusVoltage();
+        const float maxSv = processor->pulsePalController->getMaxStimulusVoltage();
+        const float minSv = processor->pulsePalController->getMinStimulusVoltage();
+
+        content.stimulusVoltageSlider->setValue(sv, juce::NotificationType::dontSendNotification);
+        content.stimulusVoltageSlider->setMaxValue(maxSv, juce::NotificationType::dontSendNotification);
+        content.stimulusVoltageSlider->setMinValue(minSv, juce::NotificationType::dontSendNotification);
+
+        const String svText = String(sv, 2) + " V";
+        if (content.stimulusVoltage_text->getText() != svText)
+            content.stimulusVoltage_text->setText(svText, juce::dontSendNotification);
+
+        const String maxText = String(maxSv, 2) + " V";
+        if (content.stimulusVoltageMax_text->getText() != maxText)
+            content.stimulusVoltageMax_text->setText(maxText, juce::dontSendNotification);
+
+        const String minText = String(minSv, 2) + " V";
+        if (content.stimulusVoltageMin_text->getText() != minText)
+            content.stimulusVoltageMin_text->setText(minText, juce::dontSendNotification);
+    }
 
     content.trackSpike_DecreaseRate_Slider->setValue(processor->getTrackingDecreaseRate(), juce::NotificationType::dontSendNotification);
     content.trackSpike_IncreaseRate_Slider->setValue(processor->getTrackingIncreaseRate(), juce::NotificationType::dontSendNotification);
+
     // Update spectrogram image
     updateSpectrogram();
     content.spikeTracker->updateContent();
+
     std::ostringstream ss_ms_latency;
     float sampleRate = 30000.0f;
     auto streams = processor->getDataStreams();
-    if (!streams.isEmpty())
+    if (!streams.isEmpty() && streams[0]->getSampleRate() > 0.0f)
     {
         sampleRate = streams[0]->getSampleRate();
     }
-    ss_ms_latency << std::fixed << std::setprecision(2) << (content.getSearchBoxSampleLocation() * 1000) / sampleRate;
+    ss_ms_latency << std::fixed << std::setprecision(2) << (content.getSearchBoxSampleLocation() * 1000.0f) / sampleRate;
     content.rightMiddlePanel->setROISpikeLatencyText(ss_ms_latency.str());
-    // content.rightMiddlePanel->setROISpikeMagnitudeText("NaN");
-    int i = processor->getSelectedSpike();
-    if (i >= 0)
+
+    const int selectedIdx = processor->getSelectedSpike();
+    if (selectedIdx >= 0)
     {
-        // TODO: there should be a method that syncs the UI with the templateSpike.
-        auto ts = processor->getSpikeGroup(i)->templateSpike;
-        auto spikeVal = ts.spikeSampleLatency;
-
-        content.setSearchBoxSampleLocation(spikeVal);
-
-        content.spectrogramControlPanel->setSearchBoxWidthValue(ts.windowSize);
-        content.spectrogramControlPanel->setDetectionThresholdValue(ts.threshold); // #TODO: this should be getter/setter
+        SpikeGroupSnapshot snapshot;
+        if (processor->getSpikeGroupSnapshot(selectedIdx, snapshot))
+        {
+            content.setSearchBoxSampleLocation(snapshot.templateSpike.spikeSampleLatency);
+            content.spectrogramControlPanel->setSearchBoxWidthValue(snapshot.templateSpike.windowSize, juce::dontSendNotification);
+            content.spectrogramControlPanel->setDetectionThresholdValue(snapshot.templateSpike.threshold, juce::dontSendNotification);
+        }
     }
 
     if (processor->checkEventReceived())
     {
         processor->resetEventFlag();
-        // processTrack();
         content.spikeTracker->visibilityChanged();
     }
 
-    // Refresh canvas (redraw)
     refresh();
 }
 
 void LfpLatencyProcessorVisualizer::updateSpectrogram()
 {
     content.spectrogramPanel->updateSpectrogram(*processor, content);
-}
-
-// Sets config to one used when spike was first found, TODO: Get rid of this, allow adjustment of settings while tracking?
-void LfpLatencyProcessorVisualizer::setConfig(int i)
-{
-
-    if (SL[i].isFull)
-    {
-        content.spectrogramControlPanel->setStartingSampleValue(SL[i].startingSample);
-        content.spectrogramControlPanel->setSubsamplesPerWindowValue(SL[i].subsamples);
-        content.spectrogramControlPanel->setSearchBoxWidthValue(SL[i].searchBoxWidth);
-    }
 }
 
 void LfpLatencyProcessorVisualizer::loadCustomParametersFromXml(XmlElement *xml) {}

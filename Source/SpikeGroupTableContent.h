@@ -25,6 +25,7 @@
 #ifndef __SPIKEGROUPTABLECOMPONENT_HEADER__
 #define __SPIKEGROUPTABLECOMPONENT_HEADER__
 #include <EditorHeaders.h>
+#include <functional>
 #include "LfpLatencyProcessor.h"
 
 class LfpLatencyProcessor;
@@ -48,6 +49,8 @@ public:
     SpikeGroupTableContent(LfpLatencyProcessor *processor);
     ~SpikeGroupTableContent();
 
+    void setOnTableChanged(std::function<void()> callback);
+
     /* These are all implementations of the functions defined in TableListBoxModel */
 
     int getNumRows() override;
@@ -59,7 +62,7 @@ public:
     Component *refreshComponentForCell(int rowNumber, int columnId, bool rowIsSelected, Component *existingComponetToUpdate) override;
     void buttonClicked(Button *button) override;
 
-    /* This is a custom class used to add custom cells with toggle buttons inside them, the helper functions above help */
+    /* This is a custom class used to add custom cells with toggle buttons inside them */
     class SelectableColumnComponent : public juce::ToggleButton, public juce::ToggleButton::Listener
     {
     public:
@@ -70,12 +73,10 @@ public:
             DELETE_SPIKE
         };
         SelectableColumnComponent(SpikeGroupTableContent &tcon, int spikeID, Action action, LfpLatencyProcessor *processor);
-        ~SelectableColumnComponent();
-        void buttonClicked(juce::Button *b);
+        ~SelectableColumnComponent() override;
+        void buttonClicked(juce::Button *b) override;
         void setSpikeID(int spikeID);
 
-        ScopedPointer<ToggleButton> toggleButton;
-        // void ButtonListener::buttonClicked (Button* button) override;
     private:
         LfpLatencyProcessor *processor;
         SpikeGroupTableContent &owner;
@@ -83,35 +84,34 @@ public:
         Action action;
     };
 
-    /* This a custom class used to add custom cells that display data on tracked spike, with the updateInfo() function handling most of the work*/
+    /* This is a custom class used to add custom cells that display data on tracked spike */
     class UpdatingTextColumnComponent : public juce::Label
-
     {
     public:
         UpdatingTextColumnComponent(SpikeGroupTableContent &tcon, int rowNumber, int columnNumber);
-        ~UpdatingTextColumnComponent();
-
-        ScopedPointer<Label> value;
+        ~UpdatingTextColumnComponent() override;
 
     private:
         SpikeGroupTableContent &owner;
-        juce::Colour textColour = juce::Colours::black;
     };
-    class DeleteComponent : public juce::TextButton
 
+    class DeleteComponent : public juce::TextButton, public juce::Button::Listener
     {
     public:
-        DeleteComponent(SpikeGroupTableContent &tcon);
-        ~DeleteComponent();
-
-        ScopedPointer<TextButton> del;
+        DeleteComponent(SpikeGroupTableContent &tcon, int spikeID, LfpLatencyProcessor *processor);
+        ~DeleteComponent() override;
+        void setSpikeID(int spikeID);
+        void buttonClicked(juce::Button *b) override;
 
     private:
         SpikeGroupTableContent &owner;
+        LfpLatencyProcessor *processor = nullptr;
+        int spikeID = -1;
     };
 
 private:
     LfpLatencyProcessor *processor;
+    std::function<void()> onTableChanged;
 };
 
 #endif

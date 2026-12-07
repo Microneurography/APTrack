@@ -152,7 +152,8 @@ void loop()
             }
         }
     }
-    uint16_t newRotations = (uint16_t)ceil(-round(stepper.encoder.getAngleMoved()) / 360);
+    const long rawRotations = static_cast<long>(ceil(-round(stepper.encoder.getAngleMoved()) / 360.0));
+    uint16_t newRotations = rawRotations > 0 ? static_cast<uint16_t>(rawRotations) : 0;
     if (numRotationsSinceReset != newRotations)
     {
         // Serial.println("updating EEPROM");

@@ -23,13 +23,8 @@
 
 */
 #include "ppControllerVisualizer.h"
-
-/*
-    General TODO s:
-    - Explore the use of iterators to access dataVector
-    TODO get duration as relative time to avoid casting back and forth
-
-*/
+#include <algorithm>
+#include <cmath>
 
 /*
     Pulse Pal controller
@@ -37,9 +32,8 @@
 ppControllerVisualizer::ppControllerVisualizer(LfpLatencyProcessor *processor)
 {
     this->processor = processor;
-    this->controller = processor->pulsePalController;
+    this->controller = processor->pulsePalController.get();
     pulsePalConnected = true;
-    // initialize();
 
     // Get last opened file path
     lastFilePath = CoreServices::getDefaultUserSaveDirectory();
@@ -52,7 +46,6 @@ ppControllerVisualizer::ppControllerVisualizer(LfpLatencyProcessor *processor)
 
     addAndMakeVisible(startStopButton = new UtilityButton(">"));
     startStopButton->setFont(FontOptions(13.0f));
-    // startStopButton->setButtonText(">");
     startStopButton->addListener(this);
     startStopButton->setEnabled(false);
 
@@ -92,9 +85,9 @@ ppControllerVisualizer::ppControllerVisualizer(LfpLatencyProcessor *processor)
     addAndMakeVisible(reconnect_button = new TextButton("connect"));
     reconnect_button->addListener(this);
 }
+
 void ppControllerVisualizer::initialize()
 {
-
     pulsePalConnected = true;
 
     while (!(controller->initializeConnection()))
@@ -117,6 +110,7 @@ void ppControllerVisualizer::initialize()
 
 ppControllerVisualizer::~ppControllerVisualizer()
 {
+    stopTimer(TIMER_UI);
 }
 
 void ppControllerVisualizer::paint(Graphics &g)
@@ -127,24 +121,10 @@ void ppControllerVisualizer::paint(Graphics &g)
 
 void ppControllerVisualizer::paintOverChildren(Graphics &g)
 {
-    if (!pulsePalConnected)
-    {
-        // g.setColour(Colours::red);
-
-        // juce::Line<float> line1(juce::Point<float>(5, 5),
-        // 						juce::Point<float>(300, 125));
-
-        // juce::Line<float> line2(juce::Point<float>(5, 125),
-        // 						juce::Point<float>(300, 5));
-
-        // g.drawLine(line1, 5.0f);
-        // g.drawLine(line2, 5.0f);
-    }
 }
 
 void ppControllerVisualizer::resized()
 {
-
     getFileButton->setBounds(5, 5, 30, 20);
     fileName_text->setBounds(45, 5, 200, 20);
     startStopButton->setBounds(255, 5, 30, 20);
@@ -166,50 +146,71 @@ void ppControllerVisualizer::resized()
 
 void ppControllerVisualizer::timerCallback(int timerID)
 {
-
-    if (timerID == TIMER_UI) // UI refresh timer
+    if (timerID == TIMER_UI && controller != nullptr) // UI refresh timer
     {
-        // Calculate time left
-        int64 millisecondsNow = Time::getMillisecondCounter();
-
-        RelativeTime protocolStepTimeLeft = RelativeTime::milliseconds(controller->protocolStepEndingTime - millisecondsNow);
-        RelativeTime protocolTimeLeft = RelativeTime::milliseconds(controller->protocolEndingTime - millisecondsNow);
-
-        // // Update labels
-        if (controller->isProtocolRunning())
+        const bool isRunning = controller->isProtocolRunning();
+        const String desiredPlayLabel = isRunning ? "[ ]" : ">";
+        if (startStopButton->getLabel() != desiredPlayLabel)
         {
-            startStopButton->setLabel("[ ]");
+            startStopButton->setLabel(desiredPlayLabel);
+        }
+
+        auto updateTextIfChanged = [](TextEditor *editor, const String &newText) -> bool
+        {
+            if (editor->getText() != newText)
+            {
+                editor->setText(newText, dontSendNotification);
+                return true;
+            }
+            return false;
+        };
+
+        bool anyChanged = false;
+        const int stepIdx = controller->protocolStepNumber;
+        if (!controller->protocolData.empty() && stepIdx >= 0 && stepIdx < static_cast<int>(controller->protocolData.size()))
+        {
+            const auto &step = controller->protocolData[static_cast<size_t>(stepIdx)];
+            if (isRunning)
+            {
+                const int64 millisecondsNow = Time::getMillisecondCounter();
+                const RelativeTime protocolStepTimeLeft = RelativeTime::milliseconds(controller->protocolStepEndingTime - millisecondsNow);
+                const RelativeTime protocolTimeLeft = RelativeTime::milliseconds(controller->protocolEndingTime - millisecondsNow);
+
+                anyChanged |= updateTextIfChanged(protocolStepTimeLeft_text, formatTimeLeftToString(protocolStepTimeLeft, step.duration));
+                anyChanged |= updateTextIfChanged(protocolTimeLeft_text, formatTimeLeftToString(protocolTimeLeft, controller->protocolDuration));
+            }
+            else
+            {
+                const int stepTotalSec = std::max(0, static_cast<int>(std::floor(step.duration)));
+                const int totalSec = std::max(0, static_cast<int>(std::floor(controller->protocolDuration)));
+                const String stepTotalStr = String((stepTotalSec / 60) % 60).paddedLeft('0', 2) + ":" + String(stepTotalSec % 60).paddedLeft('0', 2);
+                const String totalStr = String((totalSec / 60) % 60).paddedLeft('0', 2) + ":" + String(totalSec % 60).paddedLeft('0', 2);
+                anyChanged |= updateTextIfChanged(protocolStepTimeLeft_text, "--:--/" + stepTotalStr);
+                anyChanged |= updateTextIfChanged(protocolTimeLeft_text, "--:--/" + totalStr);
+            }
+
+            anyChanged |= updateTextIfChanged(protocolStepSummary_text, String(stepIdx + 1) + "/" + String(controller->elementCount) + " at " + String(step.rate) + " Hz");
+            anyChanged |= updateTextIfChanged(protocolStepComment_text, step.comment);
         }
         else
         {
-            startStopButton->setLabel(">");
+            anyChanged |= updateTextIfChanged(protocolStepTimeLeft_text, "-");
+            anyChanged |= updateTextIfChanged(protocolTimeLeft_text, "-");
+            anyChanged |= updateTextIfChanged(protocolStepSummary_text, "-");
+            anyChanged |= updateTextIfChanged(protocolStepComment_text, "-");
         }
 
-        // // time labels
-        if ((controller->protocolData.size() > 0) & (controller->protocolStepNumber >= 0))
+        if (anyChanged)
         {
-            protocolStepTimeLeft_text->setText(formatTimeLeftToString(protocolStepTimeLeft, controller->protocolData[controller->protocolStepNumber].duration));
-            protocolTimeLeft_text->setText(formatTimeLeftToString(protocolTimeLeft, controller->protocolDuration));
-
-            // // Update step labels
-            protocolStepSummary_text->setText(String(controller->protocolStepNumber + 1) + "/" + String(controller->elementCount) + " at " + String(controller->protocolData[controller->protocolStepNumber].rate) + " Hz");
-            protocolStepComment_text->setText(controller->protocolData[controller->protocolStepNumber].comment);
+            repaint();
         }
-        // Repaint
-        repaint();
     }
 }
 
 void ppControllerVisualizer::buttonClicked(Button *buttonThatWasClicked)
 {
-
     if (buttonThatWasClicked == getFileButton)
     {
-        // If loading new file
-
-        // TODO: Think about how this button should behave when there is already a file loaded.
-        //  TODO: implement drag/drop?
-        //  TODO: check extensions eg StringArray extensions hardcode for now
         String supportedExtensions = "*.csv";
 
         FileChooser chooseProtocolFile("Please select protocol file that you want to load",
@@ -219,14 +220,26 @@ void ppControllerVisualizer::buttonClicked(Button *buttonThatWasClicked)
         if (chooseProtocolFile.browseForFileToOpen())
         {
             auto res = chooseProtocolFile.getResult();
-            controller->loadFile(res.getFullPathName());
-            fileName_text->setText(res.getFileName());
-            std::cout << "Stim file path: " << res.getFullPathName() << std::endl;
-            startStopButton->setEnabled(true);
+            lastFilePath = res.getParentDirectory();
+            if (controller->loadFile(res.getFullPathName()))
+            {
+                fileName_text->setText(res.getFileName(), dontSendNotification);
+                std::cout << "Stim file path: " << res.getFullPathName() << std::endl;
+                startStopButton->setEnabled(true);
+            }
+            else
+            {
+                fileName_text->setText("Invalid protocol file", dontSendNotification);
+                startStopButton->setEnabled(false);
+                AlertWindow::showMessageBoxAsync(AlertWindow::WarningIcon,
+                                                 "Invalid Protocol CSV",
+                                                 "Could not parse stimulus protocol file:\n" + res.getFileName() +
+                                                     "\nExpected header plus rows of: Duration (>0), Voltage, Rate (>=0), Comment.");
+            }
         }
         else
         {
-            startStopButton->setEnabled(false);
+            startStopButton->setEnabled(!controller->protocolData.empty());
         }
     }
     if (buttonThatWasClicked == startStopButton)
@@ -249,10 +262,13 @@ void ppControllerVisualizer::buttonClicked(Button *buttonThatWasClicked)
 
 String ppControllerVisualizer::formatTimeLeftToString(RelativeTime step_secondsRemaining, float step_duration)
 {
-    // Format mm:ss/mm:ss
-    //  TODO: cleanup?
-    return (String(static_cast<int>(std::floor(step_secondsRemaining.inMinutes())) % 60).paddedLeft('0', 2) +
-            ":" + String(static_cast<int>(std::floor(step_secondsRemaining.inSeconds())) % 60).paddedLeft('0', 2) +
-            "/" + String(static_cast<int>(std::floor(RelativeTime(step_duration).inMinutes())) % 60).paddedLeft('0', 2) + ":" +
-            String(static_cast<int>(std::floor(RelativeTime(step_duration).inSeconds())) % 60).paddedLeft('0', 2));
+    const double remSec = std::max(0.0, step_secondsRemaining.inSeconds());
+    const double durSec = std::max(0.0, static_cast<double>(step_duration));
+    const int remTotal = static_cast<int>(std::floor(remSec));
+    const int durTotal = static_cast<int>(std::floor(durSec));
+
+    return (String((remTotal / 60) % 60).paddedLeft('0', 2) +
+            ":" + String(remTotal % 60).paddedLeft('0', 2) +
+            "/" + String((durTotal / 60) % 60).paddedLeft('0', 2) + ":" +
+            String(durTotal % 60).paddedLeft('0', 2));
 }
