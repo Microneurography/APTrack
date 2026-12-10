@@ -866,21 +866,33 @@ void LfpLatencyProcessorVisualizerContentComponent::exportSpikeHistoryToCsv()
     output.setPosition(0);
     output.truncate();
 
-    const double sr = (currentSampleRate > 0.0) ? currentSampleRate : 30000.0;
+    const double sr = (std::isfinite(currentSampleRate) && currentSampleRate > 0.0) ? currentSampleRate : 30000.0;
     std::ostringstream csv;
-    csv << "spikeGroup,trackIndex,spikeSampleNumber,spikeSampleLatency_samples,spikeLatency_ms,spikePeakValue_uV,threshold_uV,stimulusVoltage_V\n";
+    csv << "spikeGroup,trackIndex,spikeSampleNumber,triggerSampleNumber,spikeTimestamp_s,triggerTimestamp_s,spikeSampleLatency_samples,spikeLatency_ms,spikePeakValue_uV,threshold_uV,stimulusVoltage_V,sampleRate_Hz,streamId\n";
     csv << std::fixed;
     for (const auto &row : rows)
     {
-        const double latencyMs = (static_cast<double>(row.info.spikeSampleLatency) * 1000.0) / sr;
+        const double rowSr = (std::isfinite(row.info.sampleRate) && row.info.sampleRate > 0.0) ? row.info.sampleRate : sr;
+        const double latencyMs = (static_cast<double>(row.info.spikeSampleLatency) * 1000.0) / rowSr;
+        const double spikeTs = std::isfinite(row.info.spikeTimestamp) ? row.info.spikeTimestamp : -1.0;
+        const double trigTs = std::isfinite(row.info.triggerTimestamp) ? row.info.triggerTimestamp : -1.0;
+        const float peakVal = std::isfinite(row.info.spikePeakValue) ? row.info.spikePeakValue : 0.0f;
+        const float threshVal = std::isfinite(row.info.threshold) ? row.info.threshold : 0.0f;
+        const float stimVal = std::isfinite(row.info.stimulusVoltage) ? row.info.stimulusVoltage : 0.0f;
+
         csv << (row.groupIndex + 1) << ","
             << row.info.trackIndex << ","
             << row.info.spikeSampleNumber << ","
+            << row.info.triggerSampleNumber << ","
+            << std::setprecision(6) << spikeTs << ","
+            << std::setprecision(6) << trigTs << ","
             << row.info.spikeSampleLatency << ","
             << std::setprecision(3) << latencyMs << ","
-            << std::setprecision(2) << row.info.spikePeakValue << ","
-            << std::setprecision(2) << row.info.threshold << ","
-            << std::setprecision(3) << row.info.stimulusVoltage << "\n";
+            << std::setprecision(2) << peakVal << ","
+            << std::setprecision(2) << threshVal << ","
+            << std::setprecision(3) << stimVal << ","
+            << std::setprecision(2) << rowSr << ","
+            << static_cast<unsigned int>(row.info.streamId) << "\n";
     }
 
     output.writeText(csv.str(), false, false, "\n");

@@ -34,6 +34,7 @@
 #include <Windows.h>
 #endif
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -72,13 +73,18 @@
 class ppController;
 struct SpikeInfo
 {
-    int64_t spikeSampleNumber = 0; // the recording sample number of the spike
-    int spikeSampleLatency = 0;    // the spike time relative to the stimulus
-    float spikePeakValue = 0.0f;   // the peak value
-    int windowSize = 30;           // the number of samples used to identify spike
-    float threshold = 0.0f;        // the threshold value for the spike, used to detect
-    float stimulusVoltage = 0.0f;  // the stimulus voltage used to illicit the spike
-    int trackIndex = 0;            // the track index for the stimulus (currentTrack)
+    int64_t spikeSampleNumber = 0;   // exact recording sample number of the spike on dataStream
+    int64_t triggerSampleNumber = 0; // exact recording sample number of the stimulus trigger
+    double spikeTimestamp = -1.0;    // Open Ephys timestamp in seconds of the spike
+    double triggerTimestamp = -1.0;  // Open Ephys timestamp in seconds of the trigger
+    double sampleRate = 30000.0;     // sample rate (Hz) of dataStream for this sweep
+    uint16_t streamId = 0;           // Open Ephys DataStream ID of the data channel
+    int spikeSampleLatency = 0;      // the spike time relative to the stimulus (samples)
+    float spikePeakValue = 0.0f;     // the peak value (uV)
+    int windowSize = 30;             // half window size (samples) used to identify spike
+    float threshold = 0.0f;          // the threshold value (uV) used to detect
+    float stimulusVoltage = 0.0f;    // the stimulus voltage used to elicit the spike
+    int trackIndex = 0;              // the track index for the stimulus (currentTrack)
 };
 
 class SpikeGroup
@@ -181,6 +187,10 @@ public:
     /** Optional method called every time the signal chain is refreshed or changed in any way. */
     void updateSettings() override;
 
+    bool startAcquisition() override;
+    bool stopAcquisition() override;
+    double getActiveDataSampleRate() const;
+
     /** Method to allow the visualizer to check eventDetection flag*/
     bool checkEventReceived();
 
@@ -278,14 +288,22 @@ private:
 
     int triggerChannel_threshold = 0;
 
-    void trackSpikes(uint32_t ct); // updates the currently tracked spike group
+    std::atomic<double> activeDataSampleRate{30000.0};
+
+    void trackSpikes(uint32_t ct, uint16_t dataStreamId, int64_t dataBlockStartSample, double dataBlockStartTs, double dataSr, bool forceLock); // updates the currently tracked spike group
+    void emitUnitTextEvent(const std::string &jsonMsg, int64_t spikeSampleNumber, int64_t dataBlockStartSample, double dataSr);
     void trackThreshold();
 
     std::vector<SpikeGroup> spikeGroups; // The groups of spikes that have been traced
     std::mutex spikeGroups_mutex;
 
     std::vector<float> dataCache;
+    std::vector<float> currentSweepSigned;
     std::vector<int64_t> dataCacheTimestamps;
+    std::vector<double> dataCacheTriggerTimestampsSec;
+    std::vector<double> dataCacheSampleRates;
+    std::vector<uint16_t> dataCacheStreamIds;
+    bool sweepActive = false;
     int spikeLocation[DATA_CACHE_SIZE_TRACKS] = {};
 
     std::atomic<bool> eventReceived{false};
@@ -293,6 +311,7 @@ private:
 
     EventChannel *pulsePalEventPtr = nullptr;
     EventChannel *spikeEventPtr = nullptr;
+    std::unordered_map<uint16_t, SpikeChannel *> streamSpikeChannels;
 
     std::atomic<int> samplesPerSubsampleWindow{60};
     std::atomic<int> samplesAfterStimulusStart{0};

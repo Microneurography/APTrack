@@ -24,6 +24,9 @@
 */
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -45,7 +48,12 @@ LfpLatencyProcessor::LfpLatencyProcessor()
       currentSample(0),
       spikeGroups(),
       dataCache(static_cast<size_t>(DATA_CACHE_SIZE_TRACKS) * DATA_CACHE_SIZE_SAMPLES, 0.0f),
+      currentSweepSigned(DATA_CACHE_SIZE_SAMPLES, 0.0f),
       dataCacheTimestamps(DATA_CACHE_SIZE_TRACKS, 0),
+      dataCacheTriggerTimestampsSec(DATA_CACHE_SIZE_TRACKS, -1.0),
+      dataCacheSampleRates(DATA_CACHE_SIZE_TRACKS, 30000.0),
+      dataCacheStreamIds(DATA_CACHE_SIZE_TRACKS, 0),
+      sweepActive(false),
       eventReceived(false),
       refractorySamplesRemaining(0),
       samplesPerSubsampleWindow(60),
@@ -108,16 +116,138 @@ void LfpLatencyProcessor::updateSettings()
     createEventChannels();
 }
 
-// create event channel for pulsepal
+double LfpLatencyProcessor::getActiveDataSampleRate() const
+{
+    return activeDataSampleRate.load(std::memory_order_relaxed);
+}
+
+bool LfpLatencyProcessor::startAcquisition()
+{
+    sweepActive = false;
+    fifoIndex = 0;
+    currentSample = 0;
+    publishedCurrentSample.store(0, std::memory_order_release);
+    refractorySamplesRemaining = 0;
+    eventReceived.store(false, std::memory_order_release);
+    std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
+    return true;
+}
+
+bool LfpLatencyProcessor::stopAcquisition()
+{
+    sweepActive = false;
+    fifoIndex = 0;
+    currentSample = 0;
+    publishedCurrentSample.store(0, std::memory_order_release);
+    refractorySamplesRemaining = 0;
+    eventReceived.store(false, std::memory_order_release);
+    std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
+    return true;
+}
+
+// create spike channels per stream
 void LfpLatencyProcessor::createEventChannels()
 {
+    streamSpikeChannels.clear();
 
-    if (getNumDataStreams() == 0)
+    for (const DataStream *constStream : getDataStreams())
     {
-        return;
+        if (constStream == nullptr)
+        {
+            continue;
+        }
+
+        DataStream *stream = getDataStream(constStream->getStreamId());
+        if (stream == nullptr)
+        {
+            continue;
+        }
+
+        const auto &streamChans = stream->getContinuousChannels();
+        if (streamChans.isEmpty())
+        {
+            continue;
+        }
+
+        int chosenLocalIdx = 0;
+        for (int chIdx = 0; chIdx < streamChans.size(); ++chIdx)
+        {
+            if (streamChans[chIdx] != nullptr && streamChans[chIdx]->getChannelType() == ContinuousChannel::ELECTRODE)
+            {
+                chosenLocalIdx = chIdx;
+                break;
+            }
+        }
+
+        SpikeChannel *existing = nullptr;
+        for (SpikeChannel *sc : stream->getSpikeChannels())
+        {
+            if (sc != nullptr && sc->isLocal() && sc->getIdentifier() == "aptrack.spikes")
+            {
+                existing = sc;
+                break;
+            }
+        }
+
+        if (existing != nullptr)
+        {
+            if (!existing->isValid())
+            {
+                existing->localChannelIndexes.clear();
+                existing->localChannelIndexes.add(chosenLocalIdx);
+                existing->setDataStream(stream, false);
+            }
+            if (existing->isValid())
+            {
+                streamSpikeChannels[stream->getStreamId()] = existing;
+            }
+        }
+        else
+        {
+            SpikeChannel::Settings settings{
+                SpikeChannel::SINGLE,
+                "APTrack Units",
+                "Action potential units tracked by APTrack",
+                "aptrack.spikes",
+                {chosenLocalIdx},
+                8,
+                32,
+                true};
+            auto *sc = new SpikeChannel(settings);
+            sc->addProcessor(this);
+            sc->setDataStream(stream, true);
+            if (sc->isValid())
+            {
+                spikeChannels.add(sc);
+                streamSpikeChannels[stream->getStreamId()] = sc;
+            }
+            else
+            {
+                delete sc;
+            }
+        }
     }
 
-    // #TODO: re-enable - v0.6 genericprocessor breaks custom text streams. see https://github.com/open-ephys/plugin-GUI/issues/547
+    for (int idx = spikeChannels.size() - 1; idx >= 0; --idx)
+    {
+        SpikeChannel *sc = spikeChannels[idx];
+        if (sc != nullptr && sc->isLocal() && sc->getIdentifier() == "aptrack.spikes")
+        {
+            bool found = false;
+            for (const auto &kv : streamSpikeChannels)
+            {
+                if (kv.second == sc)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                spikeChannels.remove(idx);
+            }
+        }
+    }
 }
 
 void LfpLatencyProcessor::setParameter(int parameterIndex, float newValue)
@@ -392,23 +522,75 @@ void LfpLatencyProcessor::setTrackingDecreaseRate(float sv)
     trackingDecreaseRate.store(sv, std::memory_order_relaxed);
 }
 
-void LfpLatencyProcessor::trackSpikes(uint32_t ct)
+void LfpLatencyProcessor::emitUnitTextEvent(const std::string &jsonMsg,
+                                            int64_t spikeSampleNumber,
+                                            int64_t dataBlockStartSample,
+                                            double dataSr)
 {
-    if (ct == 0)
+    const double safeSr = (std::isfinite(dataSr) && dataSr > 0.0) ? dataSr : 30000.0;
+    const int64_t deltaMs = static_cast<int64_t>(std::llround(static_cast<double>(dataBlockStartSample - spikeSampleNumber) * 1000.0 / safeSr));
+    const int64 adjustedSystemTimeMs = juce::Time::currentTimeMillis() - deltaMs;
+    const juce::String msg(jsonMsg);
+
+    if (const EventChannel *msgChan = getMessageChannel();
+        msgChan != nullptr && msg.getNumBytesAsUTF8() < msgChan->getDataSize())
+    {
+        TextEventPtr ev = TextEvent::createTextEvent(msgChan, adjustedSystemTimeMs, msg);
+        if (ev != nullptr)
+        {
+            addEvent(ev.get(), 1);
+            return;
+        }
+    }
+
+    broadcastMessage(msg);
+}
+
+void LfpLatencyProcessor::trackSpikes(uint32_t ct,
+                                      uint16_t dataStreamId,
+                                      int64_t dataBlockStartSample,
+                                      double dataBlockStartTs,
+                                      double dataSr,
+                                      bool forceLock)
+{
+    if (ct == 0 || !sweepActive)
     {
         return;
     }
 
-    std::vector<std::string> pendingBroadcasts;
+    struct PendingDetection
     {
-        std::unique_lock<std::mutex> lock(spikeGroups_mutex, std::try_to_lock);
-        if (!lock.owns_lock())
+        std::string json;
+        int64_t spikeSampleNumber = 0;
+        double spikeTimestamp = -1.0;
+        int spikeSampleLatency = 0;
+        float threshold = 0.0f;
+        uint16_t sortedId = 0;
+        uint16_t streamId = 0;
+    };
+
+    std::vector<PendingDetection> pendingDetections;
+    {
+        std::unique_lock<std::mutex> lock(spikeGroups_mutex, std::defer_lock);
+        if (forceLock)
+        {
+            lock.lock();
+        }
+        else if (!lock.try_lock())
         {
             return;
         }
 
         const uint32_t trackSlot = ct % DATA_CACHE_SIZE_TRACKS;
         const float *trackPtr = dataCache.data() + static_cast<size_t>(trackSlot) * DATA_CACHE_SIZE_SAMPLES;
+        const int64_t trigSampleNum = dataCacheTimestamps[trackSlot];
+        const double trigTsSec = dataCacheTriggerTimestampsSec[trackSlot];
+        const double rawSweepSr = dataCacheSampleRates[trackSlot];
+        const double sweepSr = (std::isfinite(rawSweepSr) && rawSweepSr > 0.0)
+                                   ? rawSweepSr
+                                   : ((std::isfinite(dataSr) && dataSr > 0.0) ? dataSr : 30000.0);
+        const uint16_t sweepStreamId = (dataCacheStreamIds[trackSlot] != 0) ? dataCacheStreamIds[trackSlot] : dataStreamId;
+
         const float stimVoltage = pulsePalController ? pulsePalController->getStimulusVoltage() : 0.0f;
         const float decRate = trackingDecreaseRate.load(std::memory_order_relaxed);
         const float incRate = trackingIncreaseRate.load(std::memory_order_relaxed);
@@ -439,24 +621,69 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct)
                 newSpike.threshold = templateSpike.threshold;
                 newSpike.stimulusVoltage = stimVoltage;
                 newSpike.spikePeakValue = *maxValInWindow;
-                newSpike.spikeSampleNumber = dataCacheTimestamps[trackSlot] + newSpike.spikeSampleLatency;
+                newSpike.triggerSampleNumber = trigSampleNum;
+                newSpike.spikeSampleNumber = trigSampleNum + newSpike.spikeSampleLatency;
+                newSpike.sampleRate = sweepSr;
+                newSpike.streamId = sweepStreamId;
+                newSpike.triggerTimestamp = trigTsSec;
                 newSpike.trackIndex = static_cast<int>(ct);
+
+                double resolvedSpikeTs = -1.0;
+                if (sweepStreamId == dataStreamId && getTimestampForSample(dataStreamId, newSpike.spikeSampleNumber, resolvedSpikeTs))
+                {
+                    newSpike.spikeTimestamp = resolvedSpikeTs;
+                }
+                else if (dataBlockStartTs >= 0.0 && sweepStreamId == dataStreamId)
+                {
+                    newSpike.spikeTimestamp = dataBlockStartTs + static_cast<double>(newSpike.spikeSampleNumber - dataBlockStartSample) / sweepSr;
+                }
+                else if (trigTsSec >= 0.0)
+                {
+                    newSpike.spikeTimestamp = trigTsSec + static_cast<double>(newSpike.spikeSampleLatency) / sweepSr;
+                }
+                else
+                {
+                    newSpike.spikeTimestamp = static_cast<double>(newSpike.spikeSampleNumber) / sweepSr;
+                }
+
                 curSpikeGroup.spikeHistory.push_back(newSpike);
                 templateSpike.spikeSampleLatency = newSpike.spikeSampleLatency;
                 spikeDetected = true;
 
+                const double jsonThresh = std::isfinite(newSpike.threshold) ? static_cast<double>(newSpike.threshold) : 0.0;
+                const double jsonStimV = std::isfinite(newSpike.stimulusVoltage) ? static_cast<double>(newSpike.stimulusVoltage) : 0.0;
+                const double jsonPeak = std::isfinite(newSpike.spikePeakValue) ? static_cast<double>(newSpike.spikePeakValue) : 0.0;
+                const double jsonSpikeTs = std::isfinite(newSpike.spikeTimestamp) ? newSpike.spikeTimestamp : -1.0;
+                const double jsonTrigTs = std::isfinite(newSpike.triggerTimestamp) ? newSpike.triggerTimestamp : -1.0;
+                const double jsonSr = std::isfinite(newSpike.sampleRate) ? newSpike.sampleRate : 30000.0;
+
                 std::stringstream json_out;
-                json_out << "{"
+                json_out << std::setprecision(9)
+                         << "{"
                          << "\"spikeSampleLatency\":" << newSpike.spikeSampleLatency
-                         << ", \"windowSize\":" << newSpike.windowSize
-                         << ", \"threshold\":" << newSpike.threshold
-                         << ", \"stimulusVoltage\":" << newSpike.stimulusVoltage
-                         << ", \"spikePeakValue\":" << newSpike.spikePeakValue
-                         << ", \"spikeSampleNumber\":" << newSpike.spikeSampleNumber
-                         << ", \"trackIndex\":" << newSpike.trackIndex
-                         << ", \"spikeGroup\":" << i
+                         << ",\"windowSize\":" << newSpike.windowSize
+                         << ",\"threshold\":" << jsonThresh
+                         << ",\"stimulusVoltage\":" << jsonStimV
+                         << ",\"spikePeakValue\":" << jsonPeak
+                         << ",\"spikeSampleNumber\":" << newSpike.spikeSampleNumber
+                         << ",\"triggerSampleNumber\":" << newSpike.triggerSampleNumber
+                         << ",\"spikeTimestamp\":" << jsonSpikeTs
+                         << ",\"triggerTimestamp\":" << jsonTrigTs
+                         << ",\"sampleRate\":" << jsonSr
+                         << ",\"streamId\":" << newSpike.streamId
+                         << ",\"trackIndex\":" << newSpike.trackIndex
+                         << ",\"spikeGroup\":" << i
                          << "}";
-                pendingBroadcasts.push_back(json_out.str());
+
+                PendingDetection det;
+                det.json = json_out.str();
+                det.spikeSampleNumber = newSpike.spikeSampleNumber;
+                det.spikeTimestamp = jsonSpikeTs;
+                det.spikeSampleLatency = newSpike.spikeSampleLatency;
+                det.threshold = static_cast<float>(jsonThresh);
+                det.sortedId = static_cast<uint16_t>(std::min<size_t>(i + 1, 65535));
+                det.streamId = sweepStreamId;
+                pendingDetections.push_back(std::move(det));
             }
 
             curSpikeGroup.recentHistory.push_back({spikeDetected, stimVoltage});
@@ -494,16 +721,45 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct)
         }
     }
 
-    for (const auto &msg : pendingBroadcasts)
+    for (const auto &det : pendingDetections)
     {
-        broadcastMessage(msg);
+        emitUnitTextEvent(det.json, det.spikeSampleNumber, dataBlockStartSample, dataSr);
+
+        auto scIt = streamSpikeChannels.find(det.streamId);
+        if (scIt != streamSpikeChannels.end())
+        {
+            SpikeChannel *sc = scIt->second;
+            if (sc != nullptr && sc->isValid())
+            {
+                Spike::Buffer spikeBuf(sc);
+                const int preSamples = static_cast<int>(sc->getPrePeakSamples());
+                const int totalSamples = static_cast<int>(sc->getTotalSamples());
+
+                for (int s = 0; s < totalSamples; ++s)
+                {
+                    const int sweepSample = det.spikeSampleLatency - preSamples + s;
+                    const float val = (sweepSample >= 0 && sweepSample < DATA_CACHE_SIZE_SAMPLES)
+                                          ? currentSweepSigned[static_cast<size_t>(sweepSample)]
+                                          : 0.0f;
+                    spikeBuf.set(0, s, val);
+                }
+
+                Array<float> thresholds;
+                thresholds.add(det.threshold);
+
+                SpikePtr spike = Spike::createSpike(sc, det.spikeSampleNumber, thresholds, spikeBuf, det.sortedId, det.spikeTimestamp);
+                if (spike != nullptr)
+                {
+                    GenericProcessor::addSpike(spike.get());
+                }
+            }
+        }
     }
 }
 
 void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
 {
-    auto streams = getDataStreams();
-    if (streams.isEmpty())
+    if (getNumDataStreams() == 0)
     {
         return;
     }
@@ -512,28 +768,90 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
     const int dataIdx = dataChannel_idx.load(std::memory_order_relaxed);
     const int trigIdx = triggerChannel_idx.load(std::memory_order_relaxed);
 
-    if ((numChannels <= 0) || (dataIdx < 0) || (trigIdx < 0) || (numChannels <= dataIdx) || (numChannels <= trigIdx))
+    if (numChannels <= 0 || dataIdx < 0 || trigIdx < 0 || dataIdx >= numChannels || trigIdx >= numChannels)
     {
         return;
     }
 
-    const auto streamId = streams[0]->getStreamId();
-    const auto ts = this->getFirstSampleNumberForBlock(streamId);
-    const int nSamples = this->getNumSamplesInBlock(streamId);
-    double sr = streams[0]->getSampleRate();
-    if (sr <= 0.0)
+    const ContinuousChannel *dataChan = getContinuousChannel(dataIdx);
+    const ContinuousChannel *trigChan = getContinuousChannel(trigIdx);
+    if (dataChan == nullptr || trigChan == nullptr)
     {
-        sr = 30000.0;
+        return;
     }
-    const int refractorySamples = std::max(1, static_cast<int>(sr * 0.2));
+
+    const uint16_t dataStreamId = dataChan->getStreamId();
+    const uint16_t trigStreamId = trigChan->getStreamId();
+    const DataStream *dataStream = getDataStream(dataStreamId);
+    const DataStream *trigStream = getDataStream(trigStreamId);
+    if (dataStream == nullptr || trigStream == nullptr)
+    {
+        return;
+    }
+
+    const int64_t dataBlockStartSample = getFirstSampleNumberForBlock(dataStreamId);
+    const int dataNSamples = std::min(static_cast<int>(getNumSamplesInBlock(dataStreamId)), buffer.getNumSamples());
+    const double rawDataSr = static_cast<double>(dataStream->getSampleRate());
+    const double dataSr = (std::isfinite(rawDataSr) && rawDataSr > 0.0) ? rawDataSr : 30000.0;
+    const double dataBlockStartTs = getFirstTimestampForBlock(dataStreamId);
+
+    activeDataSampleRate.store(dataSr, std::memory_order_relaxed);
+
+    if (dataNSamples <= 0)
+    {
+        return;
+    }
+
+    const int refractorySamples = std::max(1, static_cast<int>(dataSr * 0.2));
     const float stimThresh = stimulus_threshold.load(std::memory_order_relaxed);
 
     const float *bufPtr = buffer.getReadPointer(dataIdx);
     const float *bufPtr_pulses = buffer.getReadPointer(trigIdx);
 
+    std::array<int, 32> mappedTriggerSamples{};
+    size_t numMappedTriggers = 0;
+    size_t mappedCursor = 0;
+
+    if (trigStreamId != dataStreamId)
+    {
+        const int trigNSamples = std::min(static_cast<int>(getNumSamplesInBlock(trigStreamId)), buffer.getNumSamples());
+        const int64_t trigBlockStartSample = getFirstSampleNumberForBlock(trigStreamId);
+        const double rawTrigSr = static_cast<double>(trigStream->getSampleRate());
+        const double trigSr = (std::isfinite(rawTrigSr) && rawTrigSr > 0.0) ? rawTrigSr : 30000.0;
+        const double trigBlockStartTs = getFirstTimestampForBlock(trigStreamId);
+
+        for (int m = 0; m < trigNSamples; ++m)
+        {
+            if (std::abs(bufPtr_pulses[m]) > stimThresh)
+            {
+                int mappedN = 0;
+                if (trigBlockStartTs >= 0.0 && dataBlockStartTs >= 0.0)
+                {
+                    double trigSampleTs = 0.0;
+                    if (!getTimestampForSample(trigStreamId, trigBlockStartSample + m, trigSampleTs))
+                    {
+                        trigSampleTs = trigBlockStartTs + static_cast<double>(m) / trigSr;
+                    }
+                    mappedN = static_cast<int>(std::llround((trigSampleTs - dataBlockStartTs) * dataSr));
+                }
+                else
+                {
+                    mappedN = static_cast<int>((static_cast<int64_t>(m) * dataNSamples) / std::max(1, trigNSamples));
+                }
+
+                mappedN = std::clamp(mappedN, 0, dataNSamples - 1);
+                if (numMappedTriggers < mappedTriggerSamples.size() &&
+                    (numMappedTriggers == 0 || mappedN > mappedTriggerSamples[numMappedTriggers - 1]))
+                {
+                    mappedTriggerSamples[numMappedTriggers++] = mappedN;
+                }
+            }
+        }
+    }
+
     uint32_t ct = currentTrack.load(std::memory_order_relaxed);
 
-    for (int n = 0; n < nSamples; ++n)
+    for (int n = 0; n < dataNSamples; ++n)
     {
         if (refractorySamplesRemaining > 0)
         {
@@ -541,15 +859,36 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
         }
 
         const float data = bufPtr[n];
-        const float data_pulses = bufPtr_pulses[n];
+        bool triggeredHere = false;
 
-        if (std::abs(data_pulses) > stimThresh && refractorySamplesRemaining == 0)
+        if (trigStreamId == dataStreamId)
         {
-            trackSpikes(ct);
+            triggeredHere = (std::abs(bufPtr_pulses[n]) > stimThresh && refractorySamplesRemaining == 0);
+        }
+        else
+        {
+            while (mappedCursor < numMappedTriggers && mappedTriggerSamples[mappedCursor] < n)
+            {
+                ++mappedCursor;
+            }
+            if (mappedCursor < numMappedTriggers && mappedTriggerSamples[mappedCursor] == n)
+            {
+                triggeredHere = (refractorySamplesRemaining == 0);
+                ++mappedCursor;
+            }
+        }
+
+        if (triggeredHere)
+        {
+            if (sweepActive)
+            {
+                trackSpikes(ct, dataStreamId, dataBlockStartSample, dataBlockStartTs, dataSr, true);
+            }
 
             refractorySamplesRemaining = refractorySamples;
             eventReceived.store(true, std::memory_order_release);
 
+            sweepActive = true;
             fifoIndex = 0;
             currentSample = 0;
             ++ct;
@@ -558,21 +897,64 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
             std::fill_n(dataCache.data() + static_cast<size_t>(slot) * DATA_CACHE_SIZE_SAMPLES,
                         DATA_CACHE_SIZE_SAMPLES,
                         0.0f);
-            dataCacheTimestamps[slot] = ts + n;
+            std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
+
+            const int64_t trigSampleNum = dataBlockStartSample + n;
+            double trigTsSec = -1.0;
+            if (!getTimestampForSample(dataStreamId, trigSampleNum, trigTsSec))
+            {
+                if (dataBlockStartTs >= 0.0)
+                {
+                    trigTsSec = dataBlockStartTs + static_cast<double>(n) / dataSr;
+                }
+                else
+                {
+                    trigTsSec = static_cast<double>(trigSampleNum) / dataSr;
+                }
+            }
+
+            dataCacheTimestamps[slot] = trigSampleNum;
+            dataCacheTriggerTimestampsSec[slot] = trigTsSec;
+            dataCacheSampleRates[slot] = dataSr;
+            dataCacheStreamIds[slot] = dataStreamId;
             currentTrack.store(ct, std::memory_order_release);
         }
 
-        if (currentSample >= 0 && currentSample < DATA_CACHE_SIZE_SAMPLES)
+        if (sweepActive)
         {
             const uint32_t slot = ct % DATA_CACHE_SIZE_TRACKS;
-            dataCache[static_cast<size_t>(slot) * DATA_CACHE_SIZE_SAMPLES + static_cast<size_t>(currentSample)] = std::abs(data);
-            currentSample++;
+            const int64_t sampleNum = dataBlockStartSample + n;
+            const int64_t offset = sampleNum - dataCacheTimestamps[slot];
+
+            if (offset < 0)
+            {
+                trackSpikes(ct, dataStreamId, dataBlockStartSample, dataBlockStartTs, dataSr, true);
+                sweepActive = false;
+                currentSample = 0;
+            }
+            else if (offset < DATA_CACHE_SIZE_SAMPLES)
+            {
+                const size_t idx = static_cast<size_t>(offset);
+                dataCache[static_cast<size_t>(slot) * DATA_CACHE_SIZE_SAMPLES + idx] = std::abs(data);
+                currentSweepSigned[idx] = data;
+                if (static_cast<int>(offset) + 1 > currentSample)
+                {
+                    currentSample = static_cast<int>(offset) + 1;
+                }
+            }
+            else if (currentSample < DATA_CACHE_SIZE_SAMPLES)
+            {
+                currentSample = DATA_CACHE_SIZE_SAMPLES;
+            }
         }
     }
 
     publishedCurrentSample.store(currentSample, std::memory_order_release);
 
-    trackSpikes(ct);
+    if (sweepActive)
+    {
+        trackSpikes(ct, dataStreamId, dataBlockStartSample, dataBlockStartTs, dataSr, false);
+    }
     trackThreshold();
 
     std::vector<String> outgoingMessages;

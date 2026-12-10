@@ -26,6 +26,7 @@
 #include "LfpLatencyProcessorVisualizer.h"
 #include "LfpLatencyProcessor.h"
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 
@@ -169,12 +170,10 @@ void LfpLatencyProcessorVisualizer::timerCallback()
     content.trackSpike_DecreaseRate_Slider->setValue(processor->getTrackingDecreaseRate(), juce::NotificationType::dontSendNotification);
     content.trackSpike_IncreaseRate_Slider->setValue(processor->getTrackingIncreaseRate(), juce::NotificationType::dontSendNotification);
 
-    float sampleRate = 30000.0f;
-    auto streams = processor->getDataStreams();
-    if (!streams.isEmpty() && streams[0]->getSampleRate() > 0.0f)
-    {
-        sampleRate = streams[0]->getSampleRate();
-    }
+    const double activeSr = processor->getActiveDataSampleRate();
+    const float sampleRate = (std::isfinite(activeSr) && activeSr > 0.0)
+                                 ? static_cast<float>(activeSr)
+                                 : 30000.0f;
     content.setSampleRate(static_cast<double>(sampleRate));
 
     const int selectedIdx = processor->getSelectedSpike();
