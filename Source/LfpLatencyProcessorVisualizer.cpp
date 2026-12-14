@@ -143,31 +143,33 @@ void LfpLatencyProcessorVisualizer::timerCallback()
     processor->changeParameter(1, static_cast<float>(content.subsamplesPerWindow));
     processor->changeParameter(2, static_cast<float>(content.startingSample));
 
-    if (processor->pulsePalController)
+    if (content.stimulusPanel != nullptr)
     {
-        const float sv = processor->pulsePalController->getStimulusVoltage();
-        const float maxSv = processor->pulsePalController->getMaxStimulusVoltage();
-        const float minSv = processor->pulsePalController->getMinStimulusVoltage();
+        if (processor->pulsePalController)
+        {
+            const float sv = processor->pulsePalController->getStimulusVoltage();
+            const float maxSv = processor->pulsePalController->getMaxStimulusVoltage();
+            const float minSv = processor->pulsePalController->getMinStimulusVoltage();
+            content.stimulusPanel->setVoltageState(sv, minSv, maxSv, false);
+        }
 
-        content.stimulusVoltageSlider->setValue(sv, juce::NotificationType::dontSendNotification);
-        content.stimulusVoltageSlider->setMaxValue(maxSv, juce::NotificationType::dontSendNotification);
-        content.stimulusVoltageSlider->setMinValue(minSv, juce::NotificationType::dontSendNotification);
+        content.stimulusPanel->setTrackingRates(processor->getTrackingIncreaseRate(),
+                                                processor->getTrackingDecreaseRate(),
+                                                false);
 
-        const String svText = String(sv, 2) + " V";
-        if (content.stimulusVoltage_text->getText() != svText)
-            content.stimulusVoltage_text->setText(svText, juce::dontSendNotification);
-
-        const String maxText = String(maxSv, 2) + " V";
-        if (content.stimulusVoltageMax_text->getText() != maxText)
-            content.stimulusVoltageMax_text->setText(maxText, juce::dontSendNotification);
-
-        const String minText = String(minSv, 2) + " V";
-        if (content.stimulusVoltageMin_text->getText() != minText)
-            content.stimulusVoltageMin_text->setText(minText, juce::dontSendNotification);
+        bool anyTracking = false;
+        const int groupCount = processor->getSpikeGroupCount();
+        for (int i = 0; i < groupCount; ++i)
+        {
+            SpikeGroupSnapshot sgSnap;
+            if (processor->getSpikeGroupSnapshot(i, sgSnap) && sgSnap.isTracking)
+            {
+                anyTracking = true;
+                break;
+            }
+        }
+        content.stimulusPanel->setTrackingActive(anyTracking);
     }
-
-    content.trackSpike_DecreaseRate_Slider->setValue(processor->getTrackingDecreaseRate(), juce::NotificationType::dontSendNotification);
-    content.trackSpike_IncreaseRate_Slider->setValue(processor->getTrackingIncreaseRate(), juce::NotificationType::dontSendNotification);
 
     const double activeSr = processor->getActiveDataSampleRate();
     const float sampleRate = (std::isfinite(activeSr) && activeSr > 0.0)

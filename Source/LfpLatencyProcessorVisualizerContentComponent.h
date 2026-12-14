@@ -38,6 +38,7 @@
 #include "LfpLatencySpectrogramControlPanel.h"
 #include "LfpLatencyOtherControlPanel.h"
 #include "LfpLatencyRightMiddlePanel.h"
+#include "LfpLatencyStimulusPanel.h"
 #include "LfpLatencyWaveformPanel.h"
 #include "SpikeGroupTableContent.h"
 
@@ -114,39 +115,15 @@ private:
     float conductionDistance = 100.0f;
     int stimuli = 4;
 
-    static constexpr float kHighVoltageWarningThreshold = 4.0f;
     float stimulusVoltage = 0.0f;
     float stimulusVoltageMax = 10.0f;
     float stimulusVoltageMin = 0.5f;
-    float lastApprovedStimulusVoltage = 0.0f;
-    bool voltageTooHighOkay = false;
 
     float trackSpike_DecreaseRate = 0.01f;
     float trackSpike_IncreaseRate = 0.01f;
 
     bool isSaving = false;
     std::unordered_map<std::string, juce::String> valuesMap;
-
-    // setup
-    ScopedPointer<Label> trackSpike_IncreaseRate_Slider_Label;
-    ScopedPointer<Slider> trackSpike_IncreaseRate_Slider;
-    ScopedPointer<TextEditor> trackSpike_IncreaseRate_Text;
-
-    ScopedPointer<Label> trackSpike_DecreaseRate_Slider_Label;
-    ScopedPointer<Slider> trackSpike_DecreaseRate_Slider;
-    ScopedPointer<TextEditor> trackSpike_DecreaseRate_Text;
-
-    ScopedPointer<Slider> stimulusVoltageSlider;
-    ScopedPointer<Label> stimulusVoltageSliderLabel;
-
-    ScopedPointer<TextEditor> stimulusVoltageMax_text;
-    ScopedPointer<Label> stimulusVoltageMax_textLabel;
-
-    ScopedPointer<TextEditor> stimulusVoltage_text;
-    ScopedPointer<Label> stimulusVoltage_textLabel;
-
-    ScopedPointer<TextEditor> stimulusVoltageMin_text;
-    ScopedPointer<Label> stimulusVoltageMin_textLabel;
 
     // main GUI
     ScopedPointer<ComboBox> colorStyleComboBox;
@@ -182,8 +159,7 @@ private:
 
     SpikeGroupTableContent tcon;
 
-    std::unique_ptr<Component> createSetupView();
-    std::unique_ptr<Component> stimulusSettingsView;
+    std::unique_ptr<LfpLatencyStimulusPanel> stimulusPanel;
     std::unique_ptr<LfpLatencyWaveformPanel> waveformPanel;
     std::unique_ptr<LookAndFeel> apTrackLookAndFeel;
     juce::Component::SafePointer<juce::CallOutBox> activeCallOutBox;

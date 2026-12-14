@@ -26,106 +26,134 @@
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+void drawStatusPill(Graphics &g, Rectangle<int> bounds, const String &label, bool connected)
+{
+    const auto r = bounds.toFloat();
+    g.setColour(connected ? juce::Colour(0xff233629) : juce::Colour(0xff262930));
+    g.fillRoundedRectangle(r, 3.0f);
+    g.setColour(connected ? juce::Colour(0xff4caf50).withAlpha(0.65f) : juce::Colour(0xff4a4f59));
+    g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 1.0f);
+
+    const float dotDiameter = 6.0f;
+    const float dotX = r.getX() + 5.0f;
+    const float dotY = r.getCentreY() - dotDiameter * 0.5f;
+    g.setColour(connected ? juce::Colour(0xff4caf50) : juce::Colour(0xff78808f));
+    g.fillEllipse(dotX, dotY, dotDiameter, dotDiameter);
+
+    g.setColour(connected ? juce::Colour(0xffe8ecf2) : juce::Colour(0xff9aa3b2));
+    g.setFont(juce::Font(juce::FontOptions(10.5f)));
+    g.drawText(label,
+               bounds.withTrimmedLeft(13).withTrimmedRight(2),
+               Justification::centredLeft,
+               false);
+}
+
+void drawProgressRow(Graphics &g,
+                     Rectangle<int> rowBounds,
+                     const String &rowLabel,
+                     const String &timeText,
+                     float progress,
+                     juce::Colour fillColour)
+{
+    auto area = rowBounds;
+    auto labelArea = area.removeFromLeft(34);
+    auto timeArea = area.removeFromRight(92);
+    auto barArea = area.reduced(4, 4).toFloat();
+
+    g.setColour(juce::Colour(0xffa8b0bf));
+    g.setFont(juce::Font(juce::FontOptions(11.0f)));
+    g.drawText(rowLabel, labelArea, Justification::centredLeft, false);
+
+    g.setColour(juce::Colour(0xff22252c));
+    g.fillRoundedRectangle(barArea, 3.0f);
+    g.setColour(juce::Colour(0xff434854));
+    g.drawRoundedRectangle(barArea, 3.0f, 0.8f);
+
+    const float clamped = std::clamp(progress, 0.0f, 1.0f);
+    if (clamped > 0.001f && barArea.getWidth() > 2.0f)
+    {
+        auto fillRect = barArea.withWidth(std::max(3.0f, barArea.getWidth() * clamped));
+        g.setColour(fillColour);
+        g.fillRoundedRectangle(fillRect, 3.0f);
+    }
+
+    g.setColour(juce::Colour(0xffe8ecf2));
+    g.setFont(juce::Font(juce::FontOptions(11.0f)));
+    g.drawText(timeText, timeArea, Justification::centredRight, false);
+}
+} // namespace
+
 /*
     Pulse Pal controller
 */
 ppControllerVisualizer::ppControllerVisualizer(LfpLatencyProcessor *processor)
 {
     this->processor = processor;
-    this->controller = processor->pulsePalController.get();
-    pulsePalConnected = (controller != nullptr) ? controller->pulsePalConnected : false;
+    this->controller = processor != nullptr ? processor->pulsePalController.get() : nullptr;
+    pulsePalConnected = (controller != nullptr) ? controller->isPulsePalConnected() : false;
+    uStepperConnected = (controller != nullptr) ? controller->isUStepperConnected() : false;
 
     // Get last opened file path
     lastFilePath = CoreServices::getDefaultUserSaveDirectory();
 
-    auto styleReadOnlyEditor = [](TextEditor *editor)
-    {
-        editor->setReadOnly(true);
-        editor->setColour(TextEditor::backgroundColourId, juce::Colour(0xff262930));
-        editor->setColour(TextEditor::textColourId, juce::Colour(0xffe8ecf2));
-        editor->setColour(TextEditor::outlineColourId, juce::Colour(0xff4a4f59));
-    };
-
-    auto styleLabel = [](Label *label)
-    {
-        label->setColour(Label::textColourId, juce::Colour(0xffe8ecf2));
-    };
-
-    // Populate GUI
-    addAndMakeVisible(getFileButton = new UtilityButton("F"));
-    getFileButton->setFont(FontOptions(13.0f));
-    getFileButton->setButtonText("F:");
-    getFileButton->setTooltip("Load stimulus protocol CSV");
+    getFileButton = std::make_unique<TextButton>("Load CSV");
+    getFileButton->setColour(TextButton::buttonColourId, juce::Colour(0xff3c4452));
+    getFileButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    getFileButton->setTooltip("Load stimulus protocol CSV (Duration, Voltage, Rate, Comment)");
     getFileButton->addListener(this);
+    addAndMakeVisible(getFileButton.get());
 
-    addAndMakeVisible(startStopButton = new UtilityButton(">"));
-    startStopButton->setFont(FontOptions(13.0f));
-    startStopButton->setTooltip("Start/Stop stimulus protocol");
+    startStopButton = std::make_unique<TextButton>("Start");
+    startStopButton->setTooltip("Start or stop the loaded stimulus protocol");
     startStopButton->addListener(this);
     startStopButton->setEnabled(false);
+    updateStartStopButtonStyle(false);
+    addAndMakeVisible(startStopButton.get());
 
-    addAndMakeVisible(fileName_text = new TextEditor("fileName_text", 0));
-    styleReadOnlyEditor(fileName_text);
+    fileName_text = std::make_unique<TextEditor>("fileName_text", 0);
+    fileName_text->setReadOnly(true);
+    fileName_text->setCaretVisible(false);
+    fileName_text->setScrollbarsShown(false);
+    fileName_text->setColour(TextEditor::backgroundColourId, juce::Colour(0xff262930));
+    fileName_text->setColour(TextEditor::textColourId, juce::Colour(0xffe8ecf2));
+    fileName_text->setColour(TextEditor::outlineColourId, juce::Colour(0xff4a4f59));
+    fileName_text->setFont(juce::Font(juce::FontOptions(11.5f)));
     fileName_text->setText("No file selected", dontSendNotification);
+    addAndMakeVisible(fileName_text.get());
 
-    addAndMakeVisible(protocolStepSummary_text = new TextEditor("protocolStepSummary_text", 0));
-    styleReadOnlyEditor(protocolStepSummary_text);
-    protocolStepSummary_text->setText("-", dontSendNotification);
-
-    addAndMakeVisible(protocolStepSummary_label = new Label("protocolStepSummary_label"));
-    styleLabel(protocolStepSummary_label);
-    protocolStepSummary_label->setText("Step summary", dontSendNotification);
-
-    addAndMakeVisible(protocolTimeLeft_text = new TextEditor("protocolTimeLeft_text", 0));
-    styleReadOnlyEditor(protocolTimeLeft_text);
-    protocolTimeLeft_text->setText("-", dontSendNotification);
-
-    addAndMakeVisible(protocolTimeLeft_label = new Label("protocolTimeLeft_label"));
-    styleLabel(protocolTimeLeft_label);
-    protocolTimeLeft_label->setText("Total time left", dontSendNotification);
-
-    addAndMakeVisible(protocolStepTimeLeft_text = new TextEditor("protocolStepTimeLeft_text", 0));
-    styleReadOnlyEditor(protocolStepTimeLeft_text);
-    protocolStepTimeLeft_text->setText("-", dontSendNotification);
-
-    addAndMakeVisible(protocolStepTimeLeft_label = new Label("protocolStepTimeLeft_label"));
-    styleLabel(protocolStepTimeLeft_label);
-    protocolStepTimeLeft_label->setText("Step time left", dontSendNotification);
-
-    addAndMakeVisible(protocolStepComment_text = new TextEditor("protocolStepComment_text", 0));
-    styleReadOnlyEditor(protocolStepComment_text);
-    protocolStepComment_text->setText("-", dontSendNotification);
-
-    addAndMakeVisible(protocolStepComment_label = new Label("protocolStepComment_label"));
-    styleLabel(protocolStepComment_label);
-    protocolStepComment_label->setText("Comment", dontSendNotification);
-    startTimer(TIMER_UI, 30); // 30fps
-
-    addAndMakeVisible(reconnect_button = new TextButton("Connect"));
-    reconnect_button->setTooltip("Reconnect PulsePal / uStepper");
+    reconnect_button = std::make_unique<TextButton>("Connect");
+    reconnect_button->setColour(TextButton::buttonColourId, juce::Colour(0xff3c4452));
+    reconnect_button->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    reconnect_button->setTooltip("Connect or reconnect PulsePal and uStepper");
     reconnect_button->addListener(this);
+    updateConnectionButtonText(pulsePalConnected);
+    addAndMakeVisible(reconnect_button.get());
+
+    startTimer(TIMER_UI, 50); // 20 Hz UI refresh
 }
 
 void ppControllerVisualizer::initialize()
 {
-    pulsePalConnected = true;
+    if (controller == nullptr)
+    {
+        return;
+    }
 
-    while (!(controller->initializeConnection()))
+    const bool connected = controller->initializeConnection();
+    pulsePalConnected = connected;
+    uStepperConnected = controller->isUStepperConnected();
+    updateConnectionButtonText(pulsePalConnected);
+
+    if (!connected)
     {
-        if (!AlertWindow::showOkCancelBox(juce::AlertWindow::AlertIconType::WarningIcon, "PulsePal not connected", "A PulsePal could not be found", "Search again", "Continue without PulsePal"))
-        {
-            pulsePalConnected = false;
-            break;
-        }
+        AlertWindow::showMessageBoxAsync(
+            AlertWindow::WarningIcon,
+            "PulsePal Not Found",
+            "Could not detect a connected PulsePal. You can still load and dry-run protocol CSVs, or click Connect to try again.");
     }
-    if (pulsePalConnected)
-    {
-        getFileButton->setEnabled(true);
-    }
-    else
-    {
-        getFileButton->setEnabled(false);
-    }
+
     repaint();
 }
 
@@ -134,20 +162,78 @@ ppControllerVisualizer::~ppControllerVisualizer()
     stopTimer(TIMER_UI);
 }
 
+void ppControllerVisualizer::updateStartStopButtonStyle(bool isRunning)
+{
+    if (startStopButton == nullptr)
+    {
+        return;
+    }
+    startStopButton->setButtonText(isRunning ? "Stop" : "Start");
+    startStopButton->setColour(TextButton::buttonColourId,
+                               isRunning ? juce::Colour(0xff8c2d2d) : juce::Colour(0xff2f5a3c));
+    startStopButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+}
+
+void ppControllerVisualizer::updateConnectionButtonText(bool connected)
+{
+    if (reconnect_button == nullptr)
+    {
+        return;
+    }
+    reconnect_button->setButtonText(connected ? "Reconnect" : "Connect");
+    if (connected && controller != nullptr && controller->getPulsePalVersion() > 0)
+    {
+        reconnect_button->setTooltip("PulsePal v" + String(controller->getPulsePalVersion()) +
+                                     (uStepperConnected ? " | uStepper connected" : " | uStepper not found") +
+                                     " (click to reconnect)");
+    }
+    else
+    {
+        reconnect_button->setTooltip("Connect or reconnect PulsePal and uStepper");
+    }
+}
+
 void ppControllerVisualizer::paint(Graphics &g)
 {
-    const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
+    const auto bounds = getLocalBounds().toFloat();
     g.setColour(juce::Colour(0xff343840));
-    g.fillRoundedRectangle(bounds, 6.0f);
+    g.fillRoundedRectangle(bounds, 4.0f);
     g.setColour(juce::Colour(0xff4a4f59));
-    g.drawRoundedRectangle(bounds, 6.0f, 1.0f);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 
-    const bool connected = (controller != nullptr && controller->pulsePalConnected);
-    g.setColour(connected ? juce::Colour(0xff4caf50) : juce::Colour(0xff757575));
-    g.fillEllipse(static_cast<float>(reconnect_button->getX() - 14),
-                  static_cast<float>(reconnect_button->getY() + 6),
-                  8.0f,
-                  8.0f);
+    // Header title
+    g.setColour(juce::Colour(0xffe8ecf2));
+    g.setFont(juce::Font(juce::FontOptions(12.0f)).boldened());
+    g.drawText("PulsePal & Protocol", headerBounds, Justification::centredLeft, true);
+
+    // Hardware status pills
+    drawStatusPill(g, ppPillBounds, "PP", pulsePalConnected);
+    drawStatusPill(g, usPillBounds, "uS", uStepperConnected);
+
+    // Subtle divider under file row
+    const float dividerY = static_cast<float>(stepSummaryBounds.getY() - 3);
+    g.setColour(juce::Colour(0xff444954));
+    g.drawHorizontalLine(static_cast<int>(dividerY), 8.0f, static_cast<float>(getWidth() - 8));
+
+    // Step summary
+    g.setColour(lastRunningState ? juce::Colour(0xff8fd3ff) : juce::Colour(0xffd0d6e0));
+    g.setFont(juce::Font(juce::FontOptions(11.5f)));
+    g.drawText(stepSummaryText, stepSummaryBounds, Justification::centredLeft, true);
+
+    // Step & total progress rows
+    drawProgressRow(g, stepRowBounds, "Step", stepTimeText, stepProgress, juce::Colour(0xff5b9bd5));
+    drawProgressRow(g, totalRowBounds, "Total", totalTimeText, totalProgress, juce::Colour(0xff4caf50));
+
+    // Comment row
+    auto commentArea = commentRowBounds;
+    auto commentLabelArea = commentArea.removeFromLeft(34);
+    g.setColour(juce::Colour(0xffa8b0bf));
+    g.setFont(juce::Font(juce::FontOptions(11.0f)));
+    g.drawText("Note", commentLabelArea, Justification::centredLeft, false);
+
+    g.setColour(juce::Colour(0xffd0d6e0));
+    g.setFont(juce::Font(juce::FontOptions(11.0f)));
+    g.drawText(commentText, commentArea.withTrimmedLeft(4), Justification::centredLeft, true);
 }
 
 void ppControllerVisualizer::paintOverChildren(Graphics & /*g*/)
@@ -156,100 +242,173 @@ void ppControllerVisualizer::paintOverChildren(Graphics & /*g*/)
 
 void ppControllerVisualizer::resized()
 {
-    const int w = getWidth();
+    auto area = getLocalBounds().reduced(8, 6);
 
-    getFileButton->setBounds(6, 6, 32, 20);
-    fileName_text->setBounds(44, 6, std::max(40, w - 88), 20);
-    startStopButton->setBounds(w - 38, 6, 32, 20);
+    // Row 1: Header + PP/uS pills + Connect/Reconnect button
+    auto topRow = area.removeFromTop(20);
+    reconnect_button->setBounds(topRow.removeFromRight(68));
+    topRow.removeFromRight(4);
+    usPillBounds = topRow.removeFromRight(32).reduced(0, 1);
+    topRow.removeFromRight(3);
+    ppPillBounds = topRow.removeFromRight(32).reduced(0, 1);
+    topRow.removeFromRight(4);
+    headerBounds = topRow;
 
-    const int labelWidth = std::max(40, w - 153);
-    protocolStepSummary_text->setBounds(6, 31, 135, 20);
-    protocolStepSummary_label->setBounds(147, 31, labelWidth, 20);
+    area.removeFromTop(5);
 
-    protocolTimeLeft_text->setBounds(6, 56, 135, 20);
-    protocolTimeLeft_label->setBounds(147, 56, labelWidth, 20);
+    // Row 2: Load CSV + filename + Start/Stop
+    auto fileRow = area.removeFromTop(22);
+    getFileButton->setBounds(fileRow.removeFromLeft(62));
+    fileRow.removeFromLeft(4);
+    startStopButton->setBounds(fileRow.removeFromRight(52));
+    fileRow.removeFromRight(4);
+    fileName_text->setBounds(fileRow);
 
-    protocolStepTimeLeft_text->setBounds(6, 81, 135, 20);
-    protocolStepTimeLeft_label->setBounds(147, 81, labelWidth, 20);
+    area.removeFromTop(6);
 
-    protocolStepComment_text->setBounds(6, 106, 135, 20);
-    protocolStepComment_label->setBounds(147, 106, std::max(40, (w - 88) - 147), 20);
-
-    reconnect_button->setBounds(w - 70, 106, 64, 20);
+    // Rows 3-6: Step summary, Step progress, Total progress, Note/Comment
+    stepSummaryBounds = area.removeFromTop(16);
+    area.removeFromTop(3);
+    stepRowBounds = area.removeFromTop(16);
+    area.removeFromTop(3);
+    totalRowBounds = area.removeFromTop(16);
+    area.removeFromTop(3);
+    commentRowBounds = area.removeFromTop(16);
 }
 
 void ppControllerVisualizer::timerCallback(int timerID)
 {
-    if (timerID == TIMER_UI && controller != nullptr) // UI refresh timer
+    if (timerID != TIMER_UI || controller == nullptr)
     {
-        const bool isRunning = controller->isProtocolRunning();
-        const String desiredPlayLabel = isRunning ? "[ ]" : ">";
-        if (startStopButton->getLabel() != desiredPlayLabel)
-        {
-            startStopButton->setLabel(desiredPlayLabel);
-        }
+        return;
+    }
 
-        auto updateTextIfChanged = [](TextEditor *editor, const String &newText) -> bool
+    bool anyChanged = false;
+
+    const bool isRunning = controller->isProtocolRunning();
+    if (isRunning != lastRunningState)
+    {
+        lastRunningState = isRunning;
+        updateStartStopButtonStyle(isRunning);
+        anyChanged = true;
+    }
+
+    const bool connectedNow = controller->isPulsePalConnected();
+    const bool uStepperNow = controller->isUStepperConnected();
+    if (connectedNow != pulsePalConnected || uStepperNow != uStepperConnected)
+    {
+        pulsePalConnected = connectedNow;
+        uStepperConnected = uStepperNow;
+        updateConnectionButtonText(pulsePalConnected);
+        anyChanged = true;
+    }
+
+    String nextStepSummary = "No protocol loaded";
+    String nextStepTime = "--:-- / --:--";
+    String nextTotalTime = "--:-- / --:--";
+    String nextComment = "-";
+    float nextStepProgress = 0.0f;
+    float nextTotalProgress = 0.0f;
+
+    const int stepIdx = controller->protocolStepNumber;
+    const bool hasProtocol = !controller->protocolData.empty();
+    if (startStopButton != nullptr)
+    {
+        startStopButton->setEnabled(hasProtocol);
+    }
+
+    if (hasProtocol && stepIdx >= 0 && stepIdx < static_cast<int>(controller->protocolData.size()))
+    {
+        const auto &step = controller->protocolData[static_cast<size_t>(stepIdx)];
+        if (isRunning)
         {
-            if (editor->getText() != newText)
+            const int64 millisecondsNow = Time::getMillisecondCounter();
+            const RelativeTime protocolStepTimeLeft = RelativeTime::milliseconds(controller->protocolStepEndingTime - millisecondsNow);
+            const RelativeTime protocolTimeLeft = RelativeTime::milliseconds(controller->protocolEndingTime - millisecondsNow);
+
+            nextStepTime = formatTimeLeftToString(protocolStepTimeLeft, step.duration);
+            nextTotalTime = formatTimeLeftToString(protocolTimeLeft, controller->protocolDuration);
+
+            if (step.duration > 0.0f)
             {
-                editor->setText(newText, dontSendNotification);
-                return true;
+                const double rem = std::clamp(protocolStepTimeLeft.inSeconds(), 0.0, static_cast<double>(step.duration));
+                nextStepProgress = static_cast<float>(1.0 - (rem / static_cast<double>(step.duration)));
             }
-            return false;
-        };
-
-        bool anyChanged = false;
-        const bool connectedNow = controller->pulsePalConnected;
-        if (connectedNow != pulsePalConnected)
-        {
-            pulsePalConnected = connectedNow;
-            anyChanged = true;
-        }
-        const int stepIdx = controller->protocolStepNumber;
-        if (!controller->protocolData.empty() && stepIdx >= 0 && stepIdx < static_cast<int>(controller->protocolData.size()))
-        {
-            const auto &step = controller->protocolData[static_cast<size_t>(stepIdx)];
-            if (isRunning)
+            if (controller->protocolDuration > 0.0f)
             {
-                const int64 millisecondsNow = Time::getMillisecondCounter();
-                const RelativeTime protocolStepTimeLeft = RelativeTime::milliseconds(controller->protocolStepEndingTime - millisecondsNow);
-                const RelativeTime protocolTimeLeft = RelativeTime::milliseconds(controller->protocolEndingTime - millisecondsNow);
-
-                anyChanged |= updateTextIfChanged(protocolStepTimeLeft_text, formatTimeLeftToString(protocolStepTimeLeft, step.duration));
-                anyChanged |= updateTextIfChanged(protocolTimeLeft_text, formatTimeLeftToString(protocolTimeLeft, controller->protocolDuration));
+                const double remTot = std::clamp(protocolTimeLeft.inSeconds(), 0.0, static_cast<double>(controller->protocolDuration));
+                nextTotalProgress = static_cast<float>(1.0 - (remTot / static_cast<double>(controller->protocolDuration)));
             }
-            else
-            {
-                const int stepTotalSec = std::max(0, static_cast<int>(std::floor(step.duration)));
-                const int totalSec = std::max(0, static_cast<int>(std::floor(controller->protocolDuration)));
-                const String stepTotalStr = String((stepTotalSec / 60) % 60).paddedLeft('0', 2) + ":" + String(stepTotalSec % 60).paddedLeft('0', 2);
-                const String totalStr = String((totalSec / 60) % 60).paddedLeft('0', 2) + ":" + String(totalSec % 60).paddedLeft('0', 2);
-                anyChanged |= updateTextIfChanged(protocolStepTimeLeft_text, "--:--/" + stepTotalStr);
-                anyChanged |= updateTextIfChanged(protocolTimeLeft_text, "--:--/" + totalStr);
-            }
-
-            anyChanged |= updateTextIfChanged(protocolStepSummary_text, String(stepIdx + 1) + "/" + String(controller->elementCount) + " at " + String(step.rate) + " Hz");
-            anyChanged |= updateTextIfChanged(protocolStepComment_text, step.comment);
         }
         else
         {
-            anyChanged |= updateTextIfChanged(protocolStepTimeLeft_text, "-");
-            anyChanged |= updateTextIfChanged(protocolTimeLeft_text, "-");
-            anyChanged |= updateTextIfChanged(protocolStepSummary_text, "-");
-            anyChanged |= updateTextIfChanged(protocolStepComment_text, "-");
+            const int stepTotalSec = std::max(0, static_cast<int>(std::floor(step.duration)));
+            const int totalSec = std::max(0, static_cast<int>(std::floor(controller->protocolDuration)));
+            nextStepTime = "--:-- / " + formatSecondsToClock(stepTotalSec);
+            nextTotalTime = "--:-- / " + formatSecondsToClock(totalSec);
+            nextStepProgress = 0.0f;
+            nextTotalProgress = 0.0f;
         }
 
-        if (anyChanged)
-        {
-            repaint();
-        }
+        const String rateStr = (step.rate <= 0.0f) ? "Pause" : (String(step.rate, 1) + " Hz");
+        nextStepSummary = "Step " + String(stepIdx + 1) + "/" + String(controller->elementCount) +
+                          "  |  " + rateStr + "  |  " + String(step.voltage, 2) + " V";
+        nextComment = step.comment.isNotEmpty() ? step.comment : "-";
+    }
+    else if (hasProtocol)
+    {
+        const int totalSec = std::max(0, static_cast<int>(std::floor(controller->protocolDuration)));
+        nextStepSummary = "Ready (" + String(controller->elementCount) + " steps)";
+        nextStepTime = "--:-- / --:--";
+        nextTotalTime = "--:-- / " + formatSecondsToClock(totalSec);
+        nextComment = "-";
+    }
+
+    if (nextStepSummary != stepSummaryText)
+    {
+        stepSummaryText = nextStepSummary;
+        anyChanged = true;
+    }
+    if (nextStepTime != stepTimeText)
+    {
+        stepTimeText = nextStepTime;
+        anyChanged = true;
+    }
+    if (nextTotalTime != totalTimeText)
+    {
+        totalTimeText = nextTotalTime;
+        anyChanged = true;
+    }
+    if (nextComment != commentText)
+    {
+        commentText = nextComment;
+        anyChanged = true;
+    }
+    if (std::abs(nextStepProgress - stepProgress) > 0.005f)
+    {
+        stepProgress = nextStepProgress;
+        anyChanged = true;
+    }
+    if (std::abs(nextTotalProgress - totalProgress) > 0.005f)
+    {
+        totalProgress = nextTotalProgress;
+        anyChanged = true;
+    }
+
+    if (anyChanged)
+    {
+        repaint();
     }
 }
 
 void ppControllerVisualizer::buttonClicked(Button *buttonThatWasClicked)
 {
-    if (buttonThatWasClicked == getFileButton)
+    if (controller == nullptr)
+    {
+        return;
+    }
+
+    if (buttonThatWasClicked == getFileButton.get())
     {
         String supportedExtensions = "*.csv";
 
@@ -264,40 +423,56 @@ void ppControllerVisualizer::buttonClicked(Button *buttonThatWasClicked)
             if (controller->loadFile(res.getFullPathName()))
             {
                 fileName_text->setText(res.getFileName(), dontSendNotification);
+                fileName_text->setTooltip(res.getFullPathName());
                 std::cout << "Stim file path: " << res.getFullPathName() << std::endl;
                 startStopButton->setEnabled(true);
             }
             else
             {
                 fileName_text->setText("Invalid protocol file", dontSendNotification);
+                fileName_text->setTooltip({});
                 startStopButton->setEnabled(false);
                 AlertWindow::showMessageBoxAsync(AlertWindow::WarningIcon,
                                                  "Invalid Protocol CSV",
                                                  "Could not parse stimulus protocol file:\n" + res.getFileName() +
                                                      "\nExpected header plus rows of: Duration (>0), Voltage, Rate (>=0), Comment.");
             }
+            repaint();
         }
         else
         {
             startStopButton->setEnabled(!controller->protocolData.empty());
         }
     }
-    if (buttonThatWasClicked == startStopButton)
+    else if (buttonThatWasClicked == startStopButton.get())
     {
-        // start or stop the playlist
-        if (controller->isProtocolRunning()) // currently running
+        if (controller->isProtocolRunning())
         {
             controller->StopCurrentProtocol();
         }
         else
-        { // currently stopped
+        {
             controller->StartCurrentProtocol();
         }
     }
-    if (buttonThatWasClicked == reconnect_button)
+    else if (buttonThatWasClicked == reconnect_button.get())
     {
         initialize();
     }
+}
+
+String ppControllerVisualizer::formatSecondsToClock(int totalSeconds)
+{
+    const int safeSec = std::max(0, totalSeconds);
+    const int hours = safeSec / 3600;
+    const int minutes = (safeSec / 60) % 60;
+    const int seconds = safeSec % 60;
+
+    if (hours > 0)
+    {
+        return String(hours) + ":" + String(minutes).paddedLeft('0', 2) + ":" + String(seconds).paddedLeft('0', 2);
+    }
+    return String(minutes).paddedLeft('0', 2) + ":" + String(seconds).paddedLeft('0', 2);
 }
 
 String ppControllerVisualizer::formatTimeLeftToString(RelativeTime step_secondsRemaining, float step_duration)
@@ -307,8 +482,5 @@ String ppControllerVisualizer::formatTimeLeftToString(RelativeTime step_secondsR
     const int remTotal = static_cast<int>(std::floor(remSec));
     const int durTotal = static_cast<int>(std::floor(durSec));
 
-    return (String((remTotal / 60) % 60).paddedLeft('0', 2) +
-            ":" + String(remTotal % 60).paddedLeft('0', 2) +
-            "/" + String((durTotal / 60) % 60).paddedLeft('0', 2) + ":" +
-            String(durTotal % 60).paddedLeft('0', 2));
+    return formatSecondsToClock(remTotal) + " / " + formatSecondsToClock(durTotal);
 }

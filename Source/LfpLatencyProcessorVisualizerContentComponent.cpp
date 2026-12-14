@@ -159,8 +159,6 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     stimulusVoltage = 0.0f;
     stimulusVoltageMax = 10.0f;
     stimulusVoltageMin = 0.5f;
-    lastApprovedStimulusVoltage = 0.0f;
-    voltageTooHighOkay = false;
 
     lowImageThreshold = 5.0f;
     highImageThreshold = 80.0f;
@@ -311,67 +309,6 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     stimuliNumberLabel->setText("Stimuli Number", dontSendNotification);
     stimuliNumberLabel->setColour(Label::ColourIds::textColourId, Colours::white);
 
-    // SETUP BUTTON -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-    trackSpike_IncreaseRate_Slider = new Slider("trackSpike_IncreaseRate_Slider");
-    trackSpike_IncreaseRate_Slider->setRange(0.0f, 0.1f, 0.01f);
-    trackSpike_IncreaseRate_Slider->setSliderStyle(Slider::Rotary);
-    trackSpike_IncreaseRate_Slider->setTextBoxStyle(Slider::NoTextBox, false, 80, 20);
-    trackSpike_IncreaseRate_Slider->addListener(this);
-    trackSpike_IncreaseRate_Slider->setValue(trackSpike_IncreaseRate, juce::dontSendNotification);
-    trackSpike_IncreaseRate_Slider_Label = new Label("Track_Spike_Increase_Rate_Slider_Label");
-    trackSpike_IncreaseRate_Slider_Label->setText("Increase Rate of Spike Tracking", dontSendNotification);
-    trackSpike_IncreaseRate_Slider_Label->setColour(Label::ColourIds::textColourId, Colours::white);
-
-    trackSpike_DecreaseRate_Slider = new Slider("trackSpike_DecreaseRate_Slider");
-    trackSpike_DecreaseRate_Slider->setRange(0.0f, 0.1f, 0.01f);
-    trackSpike_DecreaseRate_Slider->setSliderStyle(Slider::Rotary);
-    trackSpike_DecreaseRate_Slider->setTextBoxStyle(Slider::NoTextBox, false, 80, 20);
-    trackSpike_DecreaseRate_Slider->addListener(this);
-    trackSpike_DecreaseRate_Slider->setValue(trackSpike_DecreaseRate, juce::dontSendNotification);
-    trackSpike_DecreaseRate_Slider_Label = new Label("Track_Spike_Decrease_Rate_Slider_Label");
-    trackSpike_DecreaseRate_Slider_Label->setText("Decrease Rate of Spike Tracking", dontSendNotification);
-    trackSpike_DecreaseRate_Slider_Label->setColour(Label::ColourIds::textColourId, Colours::white);
-
-    trackSpike_IncreaseRate_Text = new TextEditor("trackSpike_IncreaseRate_Text");
-    styleDarkTextEditor(*trackSpike_IncreaseRate_Text);
-    trackSpike_IncreaseRate_Text->setText("+" + String(trackSpike_IncreaseRate_Slider->getValue(), 2) + " V", dontSendNotification);
-
-    trackSpike_DecreaseRate_Text = new TextEditor("trackSpike_DecreaseRate_Text");
-    styleDarkTextEditor(*trackSpike_DecreaseRate_Text);
-    trackSpike_DecreaseRate_Text->setText("-" + String(trackSpike_DecreaseRate_Slider->getValue(), 2) + " V", dontSendNotification);
-
-    stimulusVoltageSlider = new Slider("stimulusVoltage");
-    stimulusVoltageSlider->setRange(0.0f, 10.0f, 0);
-    stimulusVoltageSlider->setSliderStyle(Slider::ThreeValueVertical);
-    stimulusVoltageSlider->setTextBoxStyle(Slider::NoTextBox, true, 80, 20);
-    stimulusVoltageSlider->addListener(this);
-    stimulusVoltageSlider->setLookAndFeel(apTrackLookAndFeel.get());
-    stimulusVoltageSlider->setColour(Slider::ColourIds::thumbColourId, Colours::darkgrey);
-    stimulusVoltageSliderLabel = new Label("Stimulus_Voltage_Slider_Label");
-    stimulusVoltageSliderLabel->setText("Stimulus Voltage", dontSendNotification);
-    stimulusVoltageSliderLabel->setColour(Label::ColourIds::textColourId, Colours::white);
-
-    stimulusVoltageMin_text = new TextEditor("Stimulus Min");
-    styleDarkTextEditor(*stimulusVoltageMin_text);
-    stimulusVoltageMin_text->setText(String(stimulusVoltageMin, 2) + " V", dontSendNotification);
-    stimulusVoltageMin_textLabel = new Label("Stimulus_Voltage_Min_Text_Label");
-    stimulusVoltageMin_textLabel->setText("Stimulus Voltage Min", dontSendNotification);
-    stimulusVoltageMin_textLabel->setColour(Label::ColourIds::textColourId, Colours::white);
-
-    stimulusVoltageMax_text = new TextEditor("Stimulus Max");
-    styleDarkTextEditor(*stimulusVoltageMax_text);
-    stimulusVoltageMax_text->setText(String(stimulusVoltageMax, 2) + " V", dontSendNotification);
-    stimulusVoltageMax_textLabel = new Label("Stimulus_Voltage_Max_Text_Label");
-    stimulusVoltageMax_textLabel->setText("Stimulus Voltage Max", dontSendNotification);
-    stimulusVoltageMax_textLabel->setColour(Label::ColourIds::textColourId, Colours::white);
-
-    stimulusVoltage_text = new TextEditor("Stimulus now");
-    styleDarkTextEditor(*stimulusVoltage_text);
-    stimulusVoltage_text->setText(String(stimulusVoltage, 2) + " V", dontSendNotification);
-    stimulusVoltage_textLabel = new Label("Stimulus_Voltage_Text_Label");
-    stimulusVoltage_textLabel->setText("Current Stimulus Voltage", dontSendNotification);
-    stimulusVoltage_textLabel->setColour(Label::ColourIds::textColourId, Colours::white);
-
     // MULTI SPIKE AND THRESHOLD TRACKING------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
     addAndMakeVisible(spikeTracker = new juce::TableListBox("Tracked Spikes", &tcon));
@@ -411,8 +348,47 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     exportCsvButton->addListener(this);
     addAndMakeVisible(exportCsvButton.get());
 
-    stimulusSettingsView = createSetupView();
-    addAndMakeVisible(stimulusSettingsView.get());
+    stimulusPanel = std::make_unique<LfpLatencyStimulusPanel>();
+    stimulusPanel->onVoltageChanged = [this](float curV, float minV, float maxV)
+    {
+        stimulusVoltageMin = minV;
+        stimulusVoltageMax = maxV;
+        stimulusVoltage = curV;
+
+        valuesMap["stimulusVoltageMin"] = String(stimulusVoltageMin, 2);
+        valuesMap["stimulusVoltageMax"] = String(stimulusVoltageMax, 2);
+        valuesMap["stimulusVoltage"] = String(stimulusVoltage, 2);
+
+        if (processor != nullptr && processor->pulsePalController)
+        {
+            processor->pulsePalController->setMinStimulusVoltage(0.0f);
+            processor->pulsePalController->setMaxStimulusVoltage(stimulusVoltageMax);
+            processor->pulsePalController->setMinStimulusVoltage(stimulusVoltageMin);
+            processor->pulsePalController->setStimulusVoltage(stimulusVoltage);
+        }
+    };
+    stimulusPanel->onTrackingRatesChanged = [this](float incRate, float decRate)
+    {
+        trackSpike_IncreaseRate = incRate;
+        trackSpike_DecreaseRate = decRate;
+        valuesMap["trackSpike_IncreaseRate"] = String(trackSpike_IncreaseRate, 2);
+        valuesMap["trackSpike_DecreaseRate"] = String(trackSpike_DecreaseRate, 2);
+        if (processor != nullptr)
+        {
+            processor->setTrackingIncreaseRate(trackSpike_IncreaseRate);
+            processor->setTrackingDecreaseRate(trackSpike_DecreaseRate);
+        }
+    };
+    stimulusPanel->onInteractionFinished = [this]()
+    {
+        tryToSave();
+    };
+    stimulusPanel->onPreferredHeightChanged = [this]()
+    {
+        resized();
+        repaint();
+    };
+    addAndMakeVisible(stimulusPanel.get());
 
     colorStyleComboBox->setSelectedId(colorStyle, juce::dontSendNotification);
 
@@ -726,10 +702,6 @@ LfpLatencyProcessorVisualizerContentComponent::~LfpLatencyProcessorVisualizerCon
         activeCallOutBox->setLookAndFeel(nullptr);
         activeCallOutBox->dismiss();
     }
-    if (stimulusVoltageSlider != nullptr)
-    {
-        stimulusVoltageSlider->setLookAndFeel(nullptr);
-    }
     if (exportCsvButton != nullptr)
     {
         exportCsvButton->removeListener(this);
@@ -744,7 +716,6 @@ LfpLatencyProcessorVisualizerContentComponent::~LfpLatencyProcessorVisualizerCon
     colorStyleComboBoxLabel = nullptr;
     extendedColorScaleToggleButton = nullptr;
     extendedColorScaleToggleButtonLabel = nullptr;
-    stimulusVoltageSlider = nullptr;
 
     triggerModeComboBox = nullptr;
     triggerModeComboBoxLabel = nullptr;
@@ -758,17 +729,11 @@ LfpLatencyProcessorVisualizerContentComponent::~LfpLatencyProcessorVisualizerCon
     spikeTracker = nullptr;
     spikeTrackerContent = nullptr;
 
-    trackSpike_IncreaseRate_Slider = nullptr;
-    trackSpike_DecreaseRate_Slider = nullptr;
-
-    trackSpike_IncreaseRate_Text = nullptr;
-    trackSpike_DecreaseRate_Text = nullptr;
-
     stimuliNumber = nullptr;
     stimuliNumberLabel = nullptr;
     stimuliNumberSlider = nullptr;
 
-    stimulusSettingsView.reset();
+    stimulusPanel.reset();
     apTrackLookAndFeel.reset();
 }
 
@@ -784,22 +749,18 @@ void LfpLatencyProcessorVisualizerContentComponent::resized()
 
     auto rightPane = area.removeFromRight(300);
     otherControlPanel->setBounds(rightPane.removeFromTop(44));
+    rightPane.removeFromTop(4);
     ppControllerComponent->setBounds(rightPane.removeFromTop(PPCONTROLLER_HEIGHT));
+    rightPane.removeFromTop(4);
 
+    const int stimPrefH = (stimulusPanel != nullptr) ? stimulusPanel->getPreferredHeight() : 186;
     const int remainingHeight = rightPane.getHeight();
-    if (remainingHeight >= 410)
+    if (remainingHeight >= stimPrefH + 94)
     {
-        stimulusSettingsView->setBounds(rightPane.removeFromTop(318));
-        rightPane.removeFromTop(4);
-        if (waveformPanel != nullptr)
+        if (stimulusPanel != nullptr)
         {
-            waveformPanel->setVisible(true);
-            waveformPanel->setBounds(rightPane);
+            stimulusPanel->setBounds(rightPane.removeFromTop(stimPrefH));
         }
-    }
-    else if (remainingHeight >= 380)
-    {
-        stimulusSettingsView->setBounds(rightPane.removeFromTop(290));
         rightPane.removeFromTop(4);
         if (waveformPanel != nullptr)
         {
@@ -814,7 +775,10 @@ void LfpLatencyProcessorVisualizerContentComponent::resized()
             waveformPanel->setVisible(false);
             waveformPanel->setBounds(0, 0, 0, 0);
         }
-        stimulusSettingsView->setBounds(rightPane);
+        if (stimulusPanel != nullptr)
+        {
+            stimulusPanel->setBounds(rightPane);
+        }
     }
 
     auto leftPane = area;
@@ -1049,66 +1013,6 @@ void LfpLatencyProcessorVisualizerContentComponent::exportSpikeHistoryToCsv()
 
 void LfpLatencyProcessorVisualizerContentComponent::sliderValueChanged(Slider *sliderThatWasMoved)
 {
-    if (sliderThatWasMoved == stimulusVoltageSlider)
-    {
-        float newMin = static_cast<float>(std::clamp(sliderThatWasMoved->getMinValue(), 0.0, 10.0));
-        float newMax = static_cast<float>(std::clamp(sliderThatWasMoved->getMaxValue(), 0.0, 10.0));
-        if (newMin > newMax)
-        {
-            newMin = newMax;
-        }
-
-        stimulusVoltageMin = newMin;
-        valuesMap["stimulusVoltageMin"] = String(stimulusVoltageMin, 2);
-        stimulusVoltageMin_text->setText(String(stimulusVoltageMin, 2) + " V", juce::dontSendNotification);
-
-        stimulusVoltageMax = newMax;
-        valuesMap["stimulusVoltageMax"] = String(stimulusVoltageMax, 2);
-        stimulusVoltageMax_text->setText(String(stimulusVoltageMax, 2) + " V", juce::dontSendNotification);
-
-        const float requestedVoltage = std::clamp(static_cast<float>(sliderThatWasMoved->getValue()), stimulusVoltageMin, stimulusVoltageMax);
-
-        if (requestedVoltage > kHighVoltageWarningThreshold && !voltageTooHighOkay)
-        {
-            const bool approved = AlertWindow::showOkCancelBox(
-                AlertWindow::AlertIconType::WarningIcon,
-                "Voltage Could Be Too High",
-                "Are you sure you want to set the voltage above 4.0 V (" + String(requestedVoltage, 2) + " V)?",
-                "Yes",
-                "No");
-
-            if (approved)
-            {
-                voltageTooHighOkay = true;
-                stimulusVoltage = requestedVoltage;
-                lastApprovedStimulusVoltage = stimulusVoltage;
-            }
-            else
-            {
-                stimulusVoltage = std::clamp(lastApprovedStimulusVoltage, stimulusVoltageMin, std::min(stimulusVoltageMax, kHighVoltageWarningThreshold));
-                stimulusVoltageSlider->setValue(stimulusVoltage, juce::dontSendNotification);
-            }
-        }
-        else
-        {
-            if (requestedVoltage <= kHighVoltageWarningThreshold)
-            {
-                voltageTooHighOkay = false;
-            }
-            stimulusVoltage = requestedVoltage;
-            lastApprovedStimulusVoltage = stimulusVoltage;
-        }
-
-        valuesMap["stimulusVoltage"] = String(stimulusVoltage, 2);
-        stimulusVoltage_text->setText(String(stimulusVoltage, 2) + " V", juce::dontSendNotification);
-
-        if (processor != nullptr && processor->pulsePalController)
-        {
-            processor->pulsePalController->setMaxStimulusVoltage(stimulusVoltageMax);
-            processor->pulsePalController->setMinStimulusVoltage(stimulusVoltageMin);
-            processor->pulsePalController->setStimulusVoltage(stimulusVoltage);
-        }
-    }
     if (sliderThatWasMoved->getName() == "Image Threshold")
     {
         lowImageThreshold = static_cast<float>(sliderThatWasMoved->getMinValue());
@@ -1171,26 +1075,6 @@ void LfpLatencyProcessorVisualizerContentComponent::sliderValueChanged(Slider *s
             processor->setSelectedSpikeWindow(searchBoxWidth);
         }
     }
-    if (sliderThatWasMoved == trackSpike_IncreaseRate_Slider)
-    {
-        trackSpike_IncreaseRate = static_cast<float>(sliderThatWasMoved->getValue());
-        valuesMap["trackSpike_IncreaseRate"] = String(trackSpike_IncreaseRate, 2);
-        trackSpike_IncreaseRate_Text->setText("+" + String(trackSpike_IncreaseRate, 2) + " V", juce::dontSendNotification);
-        if (processor != nullptr)
-        {
-            processor->setTrackingIncreaseRate(trackSpike_IncreaseRate);
-        }
-    }
-    if (sliderThatWasMoved == trackSpike_DecreaseRate_Slider)
-    {
-        trackSpike_DecreaseRate = static_cast<float>(sliderThatWasMoved->getValue());
-        valuesMap["trackSpike_DecreaseRate"] = String(trackSpike_DecreaseRate, 2);
-        trackSpike_DecreaseRate_Text->setText("-" + String(trackSpike_DecreaseRate, 2) + " V", juce::dontSendNotification);
-        if (processor != nullptr)
-        {
-            processor->setTrackingDecreaseRate(trackSpike_DecreaseRate);
-        }
-    }
     if (sliderThatWasMoved == stimuliNumberSlider)
     {
         stimuli = static_cast<int>(sliderThatWasMoved->getValue());
@@ -1223,54 +1107,6 @@ void LfpLatencyProcessorVisualizerContentComponent::mouseWheelMove(const juce::M
     }
 }
 
-std::unique_ptr<Component> LfpLatencyProcessorVisualizerContentComponent::createSetupView()
-{
-    std::unique_ptr<Component> view = std::make_unique<DarkCardComponent>("viewTest");
-    view->setLookAndFeel(&this->getLookAndFeel());
-    view->addAndMakeVisible(stimulusVoltageSlider);
-    view->addAndMakeVisible(stimulusVoltageSliderLabel);
-
-    view->addAndMakeVisible(stimulusVoltageMin_text);
-    view->addAndMakeVisible(stimulusVoltageMin_textLabel);
-
-    view->addAndMakeVisible(stimulusVoltageMax_text);
-    view->addAndMakeVisible(stimulusVoltageMax_textLabel);
-
-    view->addAndMakeVisible(stimulusVoltage_text);
-    view->addAndMakeVisible(stimulusVoltage_textLabel);
-
-    view->addAndMakeVisible(trackSpike_IncreaseRate_Slider);
-    view->addAndMakeVisible(trackSpike_IncreaseRate_Text);
-    view->addAndMakeVisible(trackSpike_IncreaseRate_Slider_Label);
-
-    view->addAndMakeVisible(trackSpike_DecreaseRate_Slider);
-    view->addAndMakeVisible(trackSpike_DecreaseRate_Text);
-    view->addAndMakeVisible(trackSpike_DecreaseRate_Slider_Label);
-
-    trackSpike_IncreaseRate_Text->setBounds(84, 101, 72, 24);
-    trackSpike_IncreaseRate_Slider->setBounds(120, 130, 72, 72);
-    trackSpike_IncreaseRate_Slider_Label->setBounds(156, 96, 115, 32);
-
-    trackSpike_DecreaseRate_Text->setBounds(84, 221, 72, 24);
-    trackSpike_DecreaseRate_Slider->setBounds(120, 250, 72, 72);
-    trackSpike_DecreaseRate_Slider_Label->setBounds(156, 216, 115, 32);
-
-    stimulusVoltageSlider->setBounds(12, 5, 55, 304);
-    stimulusVoltageSliderLabel->setBounds(5, 290, 80, 40);
-
-    stimulusVoltageMin_text->setBounds(84, 53, 72, 24);
-    stimulusVoltageMin_textLabel->setBounds(156, 53, 115, 24); // x inverted
-
-    stimulusVoltage_text->setBounds(84, 29, 72, 24);
-    stimulusVoltage_textLabel->setBounds(156, 29, 118, 24); // x inverted
-
-    stimulusVoltageMax_text->setBounds(84, 5, 72, 24);
-    stimulusVoltageMax_textLabel->setBounds(156, 5, 115, 24); // x inverted
-
-    view->setSize(280, 330);
-    return view;
-}
-
 void LfpLatencyProcessorVisualizerContentComponent::buttonClicked(Button *buttonThatWasClicked)
 {
     if (buttonThatWasClicked == extendedColorScaleToggleButton)
@@ -1297,19 +1133,6 @@ void LfpLatencyProcessorVisualizerContentComponent::buttonClicked(Button *button
         valuesMap["highImageThreshold"] = String(highImageThreshold, 1);
         valuesMap["detectionThreshold"] = String(detectionThreshold, 1);
         repaint();
-    }
-    if (buttonThatWasClicked->getName() == "Setup")
-    {
-        if (activeCallOutBox != nullptr)
-        {
-            activeCallOutBox->setLookAndFeel(nullptr);
-            activeCallOutBox->dismiss();
-        }
-        auto view = this->createSetupView();
-
-        auto &setupBox = juce::CallOutBox::launchAsynchronously(std::move(view), otherControlPanel->getSetupBoundsInPanelParent(), this);
-        setupBox.setLookAndFeel(apTrackLookAndFeel.get());
-        activeCallOutBox = &setupBox;
     }
     if (buttonThatWasClicked->getName() == "Options")
     {
@@ -1552,7 +1375,6 @@ void LfpLatencyProcessorVisualizerContentComponent::syncFromProcessorState()
     stimulusVoltageMin = std::clamp(std::isfinite(ui.stimulusVoltageMin) ? ui.stimulusVoltageMin : 0.5f, 0.0f, 10.0f);
     stimulusVoltageMax = std::clamp(std::isfinite(ui.stimulusVoltageMax) ? ui.stimulusVoltageMax : 10.0f, stimulusVoltageMin, 10.0f);
     stimulusVoltage = std::clamp(std::isfinite(ui.stimulusVoltage) ? ui.stimulusVoltage : stimulusVoltageMin, stimulusVoltageMin, stimulusVoltageMax);
-    lastApprovedStimulusVoltage = stimulusVoltage;
 
     if (processor->pulsePalController && !processor->pulsePalController->isProtocolRunning())
     {
@@ -1562,43 +1384,16 @@ void LfpLatencyProcessorVisualizerContentComponent::syncFromProcessorState()
         processor->pulsePalController->setStimulusVoltage(stimulusVoltage);
     }
 
-    if (stimulusVoltageSlider != nullptr)
+    if (stimulusPanel != nullptr)
     {
-        stimulusVoltageSlider->setMinValue(0.0, juce::dontSendNotification);
-        stimulusVoltageSlider->setMaxValue(stimulusVoltageMax, juce::dontSendNotification);
-        stimulusVoltageSlider->setMinValue(stimulusVoltageMin, juce::dontSendNotification);
-        stimulusVoltageSlider->setValue(stimulusVoltage, juce::dontSendNotification);
-    }
-    if (stimulusVoltageMin_text != nullptr)
-    {
-        stimulusVoltageMin_text->setText(String(stimulusVoltageMin, 2) + " V", juce::dontSendNotification);
-    }
-    if (stimulusVoltageMax_text != nullptr)
-    {
-        stimulusVoltageMax_text->setText(String(stimulusVoltageMax, 2) + " V", juce::dontSendNotification);
-    }
-    if (stimulusVoltage_text != nullptr)
-    {
-        stimulusVoltage_text->setText(String(stimulusVoltage, 2) + " V", juce::dontSendNotification);
+        stimulusPanel->setVoltageState(stimulusVoltage, stimulusVoltageMin, stimulusVoltageMax, true);
     }
 
     trackSpike_IncreaseRate = std::clamp(processor->getTrackingIncreaseRate(), 0.0f, 0.1f);
     trackSpike_DecreaseRate = std::clamp(processor->getTrackingDecreaseRate(), 0.0f, 0.1f);
-    if (trackSpike_IncreaseRate_Slider != nullptr)
+    if (stimulusPanel != nullptr)
     {
-        trackSpike_IncreaseRate_Slider->setValue(trackSpike_IncreaseRate, juce::dontSendNotification);
-    }
-    if (trackSpike_IncreaseRate_Text != nullptr)
-    {
-        trackSpike_IncreaseRate_Text->setText("+" + String(trackSpike_IncreaseRate, 2) + " V", juce::dontSendNotification);
-    }
-    if (trackSpike_DecreaseRate_Slider != nullptr)
-    {
-        trackSpike_DecreaseRate_Slider->setValue(trackSpike_DecreaseRate, juce::dontSendNotification);
-    }
-    if (trackSpike_DecreaseRate_Text != nullptr)
-    {
-        trackSpike_DecreaseRate_Text->setText("-" + String(trackSpike_DecreaseRate, 2) + " V", juce::dontSendNotification);
+        stimulusPanel->setTrackingRates(trackSpike_IncreaseRate, trackSpike_DecreaseRate, true);
     }
 
     if (stimuliNumberSlider != nullptr)

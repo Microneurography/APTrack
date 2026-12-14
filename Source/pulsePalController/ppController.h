@@ -63,6 +63,8 @@ public:
     bool initializeConnection(); // returns false if connection fails
     bool isProtocolRunning();
     bool isPulsePalConnected() const { return pulsePalConnected; }
+    bool isUStepperConnected() const { return ustepper != nullptr && ustepper->isConnected(); }
+    uint32_t getPulsePalVersion() const { return pulsePalVersion; }
 
 private:
     void handleAsyncUpdate() override;
