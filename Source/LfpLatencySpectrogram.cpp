@@ -454,8 +454,7 @@ void LfpLatencySpectrogram::drawBracket(Graphics &g,
                                         int halfWidth,
                                         juce::Colour colour,
                                         bool isActive,
-                                        bool isTracking,
-                                        double sampleRate) const
+                                        bool isTracking) const
 {
     const float w = static_cast<float>(getWidth());
     const float h = static_cast<float>(getHeight());
@@ -508,22 +507,6 @@ void LfpLatencySpectrogram::drawBracket(Graphics &g,
         g.setColour(colour);
         g.fillRoundedRectangle(handleCenterX - 5.0f, std::clamp(yTop - 2.0f, 0.0f, std::max(0.0f, h - 4.0f)), 10.0f, 4.0f, 2.0f);
         g.fillRoundedRectangle(handleCenterX - 5.0f, std::clamp(yBottom - 2.0f, 0.0f, std::max(0.0f, h - 4.0f)), 10.0f, 4.0f, 2.0f);
-
-        const double centerMs = (static_cast<double>(centerSample) * 1000.0) / sampleRate;
-        const juce::String msText = juce::String(centerMs, 1) + " ms";
-        const float pillW = 54.0f;
-        const float pillH = 16.0f;
-        const float pillX = std::max(4.0f, bracketLeft - (isTracking ? 22.0f : 4.0f) - pillW);
-        const float pillY = std::clamp(yCenterRaw - pillH * 0.5f, 2.0f, std::max(2.0f, h - pillH - 2.0f));
-        const juce::Rectangle<float> pillRect(pillX, pillY, pillW, pillH);
-
-        g.setColour(juce::Colour(0xcc14161a));
-        g.fillRoundedRectangle(pillRect, 3.0f);
-        g.setColour(colour.withAlpha(0.85f));
-        g.drawRoundedRectangle(pillRect, 3.0f, 1.0f);
-        g.setColour(juce::Colours::white);
-        g.setFont(juce::Font(juce::FontOptions(10.5f)));
-        g.drawText(msText, pillRect, juce::Justification::centred, false);
     }
 }
 
@@ -651,8 +634,7 @@ void LfpLatencySpectrogram::paint(Graphics &g)
                     group.templateSpike.windowSize,
                     groupColour,
                     group.isActive,
-                    group.isTracking,
-                    sr);
+                    group.isTracking);
     }
 
     if (!anyActiveGroup)
@@ -662,8 +644,7 @@ void LfpLatencySpectrogram::paint(Graphics &g)
                     cachedSearchHalfWidth,
                     juce::Colour(0xfffff176),
                     true,
-                    false,
-                    sr);
+                    false);
     }
 
     if (mouseInside)
@@ -770,6 +751,17 @@ void LfpLatencySpectrogram::mouseDown(const MouseEvent &e)
         dragStartY = e.position.y;
         dragStartSample = cachedStartSample;
         setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
+
+    if (e.mods.isCtrlDown() || e.mods.isCommandDown())
+    {
+        dragMode = DragMode::None;
+        if (onAddSpikeAtSample)
+        {
+            onAddSpikeAtSample(yToSample(e.position.y));
+        }
+        repaint();
         return;
     }
 
@@ -915,14 +907,6 @@ void LfpLatencySpectrogram::mouseUp(const MouseEvent &)
         {
             onInteractionFinished();
         }
-    }
-}
-
-void LfpLatencySpectrogram::mouseDoubleClick(const MouseEvent &e)
-{
-    if (onAddSpikeAtSample)
-    {
-        onAddSpikeAtSample(yToSample(e.position.y));
     }
 }
 

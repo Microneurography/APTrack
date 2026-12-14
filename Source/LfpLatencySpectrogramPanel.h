@@ -43,6 +43,11 @@ public:
     LfpLatencySpectrogramPanel(LfpLatencyProcessorVisualizerContentComponent *contentPtr);
     void resized() override;
     void paint(Graphics &g) override;
+    void mouseMove(const MouseEvent &e) override;
+    void mouseExit(const MouseEvent &e) override;
+    void mouseDown(const MouseEvent &e) override;
+    void mouseDrag(const MouseEvent &e) override;
+    void mouseUp(const MouseEvent &e) override;
 
     LfpLatencySpectrogram *getSpectrogram() const;
     void updateSpectrogram(LfpLatencyProcessor &processor, const LfpLatencyProcessorVisualizerContentComponent &visualizerContent);
@@ -61,8 +66,14 @@ public:
     std::function<void(int colorMapId)> onColorMapChanged;
     std::function<void()> onAutoContrastClicked;
     std::function<void()> onResetViewClicked;
+    std::function<void(float detectionThresholdUv)> onDetectionThresholdChanged;
+    std::function<void()> onThresholdInteractionFinished;
 
 private:
+    juce::Rectangle<int> getColorbarBounds() const;
+    bool isPointOverColorbar(juce::Point<float> pos) const;
+    void updateDetectionThresholdFromY(float y);
+
     std::unique_ptr<LfpLatencySpectrogram> spectrogram;
     std::unique_ptr<ComboBox> colorMapComboBox;
     std::unique_ptr<TextButton> autoContrastButton;
@@ -75,6 +86,8 @@ private:
     bool hasActiveOrTrackedSpike = false;
     bool hasSpikeTrial = false;
     bool lastSpikeHit = false;
+    bool hoveringColorbar = false;
+    bool draggingDetectionThreshold = false;
 
     double cachedSearchBoxValue = 150.0;
     double cachedSearchBoxWidth = 30.0;

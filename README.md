@@ -11,7 +11,7 @@
 ## Key Features
 
 - **Real-Time Evoked-Response Spectrogram & Waterfall Display** — Rolling 60-sweep latency heatmap (or 30-sweep **Waterfall Lines** trace view) with calibrated millisecond Y-axis, sweep-age X-axis, live µV colorbar with detection-threshold marker, 8 colormaps, one-click **Auto** contrast, and **Reset** view.
-- **Direct Plot Interactions** — Click or drag on the plot to position the search window, drag bracket handles to resize the search half-width, double-click anywhere to add a new tracked unit, scroll to pan latency, `Ctrl`/`Cmd` + scroll for cursor-anchored zoom, and hover for a live crosshair HUD (`ms | Sweep -N | Peak uV`).
+- **Direct Plot Interactions** — Click or drag on the plot to position the search window, drag bracket handles to resize the search half-width, `Ctrl`/`Cmd` + click anywhere to add a new tracked unit, scroll to pan latency, `Ctrl`/`Cmd` + scroll for cursor-anchored zoom, and hover for a live crosshair HUD (`ms | Sweep -N | Peak uV`).
 - **Multi-Unit Latency Tracking** — Track multiple nerve fibers simultaneously with color-coded latency trajectories, automatic latency following across sweeps, rolling 10-trial hit probability (`Hit %`), and real-time `SPIKE HIT` / `MISS` / `Idle` feedback.
 - **Closed-Loop Stimulus Threshold Tracking (`Track V`)** — Automatically steps stimulus voltage down on hits and up on misses using configurable increase/decrease rates to converge on and report each unit's 50% firing threshold (`50% Thresh`), protected by a >4.0 V safety confirmation prompt.
 - **PulsePal & uStepper Protocol Control** — Load multi-step CSV stimulus playlists (duration, voltage, rate, comments) with live step/total countdowns, pause steps (`rate = 0`), automatic Open Ephys message logging, and on-demand hardware reconnection.
@@ -91,11 +91,12 @@ Prebuilt binaries for **Open Ephys GUI v1.1.0 (Plugin API v10)** are published o
 | **Hover** | Shows crosshair and live HUD (`latency ms \| Sweep -N \| Peak uV`) |
 | **Click / Drag** | Moves the active search bracket (and selected unit latency) |
 | **Drag top/bottom bracket handles** | Resizes the search window half-width directly on the plot |
-| **Double-click** | Adds a new tracked spike group at the clicked latency |
+| **`Ctrl` / `Cmd` + Click** | Adds a new tracked spike group at the clicked latency |
 | **Click an inactive unit bracket** | Selects that spike group |
 | **Mouse wheel** | Pans start latency up/down |
 | **`Ctrl` / `Cmd` + Mouse wheel** | Cursor-anchored vertical zoom (adjusts window span & start latency) |
 | **`Shift` + Drag** (or Middle / Right-drag) | Pans the latency viewport vertically |
+| **Click / Drag on colorbar** | Moves the cyan detection threshold (`Det`) between `Low` and `High` µV |
 
 ### Options Popover
 
@@ -126,7 +127,7 @@ The table beneath the spectrogram manages all tracked units:
 | **50% Thresh** | Estimated stimulus voltage (V) at 50% firing probability over the rolling 10-trial window |
 | **Del (`X`)** | Removes the spike group from the table |
 
-- **Add a unit**: Double-click on the spectrogram at a fiber's latency, or position the search bracket and click **`+ Add Spike`**.
+- **Add a unit**: `Ctrl`/`Cmd` + click on the spectrogram at a fiber's latency, or position the search bracket and click **`+ Add Spike`**.
 - **Closed-loop threshold tracking (`Track V`)**: When enabled on a unit, APTrack decreases the PulsePal stimulus voltage by the **Decrease Rate** after each hit and increases it by the **Increase Rate** after each miss (configured in the right-hand stimulus panel). When the unit hits 5/10 trials in the rolling window, the mean stimulus voltage is recorded as **50% Thresh**.
 - **High-voltage safety guard**: Setting **Stimulus Voltage** above **4.0 V** (range `0–10 V`, bounded by `Stimulus Voltage Min` and `Max`) prompts for explicit confirmation before applying the voltage.
 

@@ -307,10 +307,11 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
     }
 
     // Right Colorbar
-    const int cbX = plot.getRight() + 5;
-    const int cbW = 14;
-    const int cbY = plot.getY();
-    const int cbH = plot.getHeight();
+    const auto cb = getColorbarBounds();
+    const int cbX = cb.getX();
+    const int cbW = cb.getWidth();
+    const int cbY = cb.getY();
+    const int cbH = cb.getHeight();
     if (cbH > 0)
     {
         const float low = content.getLowImageThreshold();
@@ -326,13 +327,23 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
             g.fillRect(cbX, cbY + py, cbW, 1);
         }
 
-        g.setColour(juce::Colour(0xff4a4f59));
+        const bool cbActive = hoveringColorbar || draggingDetectionThreshold;
+        g.setColour(cbActive ? juce::Colour(0xff6b7280) : juce::Colour(0xff4a4f59));
         g.drawRect(cbX, cbY, cbW, cbH, 1);
 
         const float detNorm = std::clamp((det - low) / (high - low), 0.0f, 1.0f);
         const float detY = static_cast<float>(cbY) + (1.0f - detNorm) * static_cast<float>(cbH);
-        g.setColour(juce::Colour(0xff00e5ff));
-        g.drawLine(static_cast<float>(cbX - 2), detY, static_cast<float>(cbX + cbW + 2), detY, 1.5f);
+        g.setColour(cbActive ? juce::Colour(0xff40f0ff) : juce::Colour(0xff00e5ff));
+        g.drawLine(static_cast<float>(cbX - 2), detY, static_cast<float>(cbX + cbW + 2), detY, cbActive ? 2.2f : 1.5f);
+
+        if (cbActive)
+        {
+            juce::Path leftHandle;
+            leftHandle.addTriangle(static_cast<float>(cbX - 5), detY - 3.5f,
+                                   static_cast<float>(cbX - 5), detY + 3.5f,
+                                   static_cast<float>(cbX - 1), detY);
+            g.fillPath(leftHandle);
+        }
 
         const int labelX = cbX + cbW + 3;
         const int labelW = std::max(18, getWidth() - labelX - 2);
@@ -345,9 +356,112 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
         if (cbH >= 36)
         {
             const int detLabelY = std::clamp(static_cast<int>(std::lround(detY)) - 6, cbY + 11, cbY + cbH - 22);
-            g.setColour(juce::Colour(0xff00e5ff));
+            g.setColour(cbActive ? juce::Colour(0xff40f0ff) : juce::Colour(0xff00e5ff));
             g.drawText(formatAxisValue(det), labelX, detLabelY, labelW, 12, juce::Justification::centredLeft, false);
         }
+    }
+}
+
+juce::Rectangle<int> LfpLatencySpectrogramPanel::getColorbarBounds() const
+{
+    if (!spectrogram)
+    {
+        return {};
+    }
+    const auto plot = spectrogram->getBounds();
+    if (plot.isEmpty())
+    {
+        return {};
+    }
+    return juce::Rectangle<int>(plot.getRight() + 5, plot.getY(), 14, plot.getHeight());
+}
+
+bool LfpLatencySpectrogramPanel::isPointOverColorbar(juce::Point<float> pos) const
+{
+    const auto cb = getColorbarBounds();
+    if (cb.isEmpty())
+    {
+        return false;
+    }
+    const float hitLeft = static_cast<float>(cb.getX() - 4);
+    const float hitRight = static_cast<float>(std::max(cb.getRight() + 4, getWidth() - 2));
+    const float hitTop = static_cast<float>(cb.getY() - 6);
+    const float hitBottom = static_cast<float>(cb.getBottom() + 6);
+    return pos.x >= hitLeft && pos.x <= hitRight && pos.y >= hitTop && pos.y <= hitBottom;
+}
+
+void LfpLatencySpectrogramPanel::updateDetectionThresholdFromY(float y)
+{
+    const auto cb = getColorbarBounds();
+    if (cb.getHeight() <= 0)
+    {
+        return;
+    }
+
+    const float low = content.getLowImageThreshold();
+    const float high = std::max(low + 1e-4f, content.getHighImageThreshold());
+    const float norm = std::clamp(1.0f - (y - static_cast<float>(cb.getY())) / static_cast<float>(cb.getHeight()), 0.0f, 1.0f);
+    const float newDet = std::clamp(low + norm * (high - low), low, high);
+
+    if (onDetectionThresholdChanged)
+    {
+        onDetectionThresholdChanged(newDet);
+    }
+    repaint();
+}
+
+void LfpLatencySpectrogramPanel::mouseMove(const MouseEvent &e)
+{
+    const bool over = isPointOverColorbar(e.position);
+    if (over != hoveringColorbar)
+    {
+        hoveringColorbar = over;
+        setMouseCursor(over ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void LfpLatencySpectrogramPanel::mouseExit(const MouseEvent &)
+{
+    if (hoveringColorbar && !draggingDetectionThreshold)
+    {
+        hoveringColorbar = false;
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void LfpLatencySpectrogramPanel::mouseDown(const MouseEvent &e)
+{
+    if (e.mods.isLeftButtonDown() && isPointOverColorbar(e.position))
+    {
+        draggingDetectionThreshold = true;
+        hoveringColorbar = true;
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        updateDetectionThresholdFromY(e.position.y);
+    }
+}
+
+void LfpLatencySpectrogramPanel::mouseDrag(const MouseEvent &e)
+{
+    if (draggingDetectionThreshold)
+    {
+        updateDetectionThresholdFromY(e.position.y);
+    }
+}
+
+void LfpLatencySpectrogramPanel::mouseUp(const MouseEvent &e)
+{
+    if (draggingDetectionThreshold)
+    {
+        draggingDetectionThreshold = false;
+        hoveringColorbar = isPointOverColorbar(e.position);
+        setMouseCursor(hoveringColorbar ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+        if (onThresholdInteractionFinished)
+        {
+            onThresholdInteractionFinished();
+        }
+        repaint();
     }
 }
 

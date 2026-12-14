@@ -248,6 +248,19 @@ LfpLatencySpectrogramControlPanel::LfpLatencySpectrogramControlPanel(LfpLatencyP
     syncRangeComboBoxFromSlider();
     syncThresholdEditsFromSlider(true);
 
+    collapseToggleButton = std::make_unique<TextButton>("Hide Controls");
+    collapseToggleButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2b2f38));
+    collapseToggleButton->setColour(TextButton::buttonOnColourId, juce::Colour(0xff2b2f38));
+    collapseToggleButton->setColour(TextButton::textColourOffId, juce::Colour(0xffc8cdd6));
+    collapseToggleButton->setColour(TextButton::textColourOnId, juce::Colour(0xffe8ecf2));
+    collapseToggleButton->setTooltip("Collapse latency and threshold controls to enlarge the spectrogram");
+    collapseToggleButton->onClick = [this]()
+    {
+        setCollapsed(!collapsed, true);
+    };
+
+    addAndMakeVisible(collapseToggleButton.get());
+
     addAndMakeVisible(startingSampleLabel.get());
     addAndMakeVisible(startingSampleSlider.get());
     addAndMakeVisible(subsamplesPerWindowLabel.get());
@@ -284,8 +297,69 @@ LfpLatencySpectrogramControlPanel::~LfpLatencySpectrogramControlPanel()
         rangeComboBox->removeListener(this);
 }
 
+bool LfpLatencySpectrogramControlPanel::isCollapsed() const
+{
+    return collapsed;
+}
+
+void LfpLatencySpectrogramControlPanel::setCollapsed(bool shouldCollapse, bool notify)
+{
+    if (collapsed == shouldCollapse)
+    {
+        return;
+    }
+
+    collapsed = shouldCollapse;
+    if (collapseToggleButton != nullptr)
+    {
+        collapseToggleButton->setButtonText(collapsed ? "Show Controls" : "Hide Controls");
+        collapseToggleButton->setTooltip(collapsed
+                                             ? "Expand latency and threshold controls"
+                                             : "Collapse latency and threshold controls to enlarge the spectrogram");
+    }
+
+    updateChildVisibility();
+    resized();
+    repaint();
+
+    if (notify && onCollapsedChanged)
+    {
+        onCollapsedChanged(collapsed);
+    }
+}
+
+int LfpLatencySpectrogramControlPanel::getPreferredHeight() const
+{
+    return collapsed ? kCollapsedHeight : kExpandedHeight;
+}
+
+void LfpLatencySpectrogramControlPanel::updateChildVisibility()
+{
+    const bool show = !collapsed;
+    if (startingSampleLabel) startingSampleLabel->setVisible(show);
+    if (startingSampleSlider) startingSampleSlider->setVisible(show);
+    if (subsamplesPerWindowLabel) subsamplesPerWindowLabel->setVisible(show);
+    if (subsamplesPerWindowSlider) subsamplesPerWindowSlider->setVisible(show);
+    if (searchBoxWidthLabel) searchBoxWidthLabel->setVisible(show);
+    if (searchBoxWidthSlider) searchBoxWidthSlider->setVisible(show);
+    if (lowHeaderLabel) lowHeaderLabel->setVisible(show);
+    if (detHeaderLabel) detHeaderLabel->setVisible(show);
+    if (highHeaderLabel) highHeaderLabel->setVisible(show);
+    if (rangeHeaderLabel) rangeHeaderLabel->setVisible(show);
+    if (lowEdit) lowEdit->setVisible(show);
+    if (detEdit) detEdit->setVisible(show);
+    if (highEdit) highEdit->setVisible(show);
+    if (rangeComboBox) rangeComboBox->setVisible(show);
+    if (imageThreshold) imageThreshold->setVisible(show);
+}
+
 void LfpLatencySpectrogramControlPanel::paint(Graphics &g)
 {
+    if (collapsed)
+    {
+        return;
+    }
+
     const auto drawCard = [&g](const Rectangle<int> &cardBounds)
     {
         if (cardBounds.isEmpty())
@@ -301,9 +375,55 @@ void LfpLatencySpectrogramControlPanel::paint(Graphics &g)
     drawCard(rightCardBounds);
 }
 
+void LfpLatencySpectrogramControlPanel::paintOverChildren(Graphics &g)
+{
+    if (collapseToggleButton == nullptr || !collapseToggleButton->isVisible())
+    {
+        return;
+    }
+
+    const auto btnBounds = collapseToggleButton->getBounds().toFloat();
+    if (btnBounds.isEmpty())
+    {
+        return;
+    }
+
+    const float cx = btnBounds.getX() + 10.0f;
+    const float cy = btnBounds.getCentreY();
+    juce::Path chevron;
+    if (collapsed)
+    {
+        chevron.addTriangle(cx - 2.5f, cy - 4.0f,
+                            cx - 2.5f, cy + 4.0f,
+                            cx + 3.5f, cy);
+    }
+    else
+    {
+        chevron.addTriangle(cx - 4.0f, cy - 2.5f,
+                            cx + 4.0f, cy - 2.5f,
+                            cx, cy + 3.5f);
+    }
+
+    g.setColour(juce::Colour(0xffc8cdd6));
+    g.fillPath(chevron);
+}
+
 void LfpLatencySpectrogramControlPanel::resized()
 {
     auto bounds = getLocalBounds().reduced(3, 3);
+    if (collapseToggleButton != nullptr)
+    {
+        collapseToggleButton->setBounds(bounds.removeFromTop(kHeaderHeight));
+    }
+
+    if (collapsed)
+    {
+        leftCardBounds = {};
+        rightCardBounds = {};
+        return;
+    }
+
+    bounds.removeFromTop(3);
     const int cardGap = 6;
     const int rightCardWidth = std::max(182, static_cast<int>(std::round(bounds.getWidth() * 0.44)));
     const int leftCardWidth = std::max(120, bounds.getWidth() - rightCardWidth - cardGap);

@@ -509,6 +509,25 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
         repaint();
     };
 
+    spectrogramPanel->onDetectionThresholdChanged = [this](float newDet)
+    {
+        detectionThreshold = std::clamp(newDet, lowImageThreshold, highImageThreshold);
+        if (spectrogramControlPanel != nullptr)
+        {
+            spectrogramControlPanel->setDetectionThresholdValue(detectionThreshold, juce::dontSendNotification);
+            spectrogramControlPanel->setDetectionThresholdText(String(detectionThreshold, 1) + " uV");
+        }
+        if (processor != nullptr)
+            processor->setSelectedSpikeThreshold(detectionThreshold);
+        valuesMap["detectionThreshold"] = String(detectionThreshold, 1);
+        repaint();
+    };
+
+    spectrogramPanel->onThresholdInteractionFinished = [this]()
+    {
+        tryToSave();
+    };
+
     if (auto *spec = spectrogramPanel->getSpectrogram())
     {
         spec->onSearchLatencyChanged = [this](int sampleLatency)
@@ -645,6 +664,12 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     spectrogramControlPanel->onInteractionFinished = [this]()
     {
         tryToSave();
+    };
+
+    spectrogramControlPanel->onCollapsedChanged = [this](bool)
+    {
+        resized();
+        repaint();
     };
 
     rightMiddlePanel = new LfpLatencyRightMiddlePanel(this);
@@ -802,7 +827,10 @@ void LfpLatencyProcessorVisualizerContentComponent::resized()
     addNewSpikeButton->setBounds(bottomToolbar.removeFromRight(100));
     spikeTracker->setBounds(leftBottom);
 
-    spectrogramControlPanel->setBounds(leftPane.removeFromBottom(108));
+    const int controlHeight = (spectrogramControlPanel != nullptr)
+                                  ? spectrogramControlPanel->getPreferredHeight()
+                                  : 108;
+    spectrogramControlPanel->setBounds(leftPane.removeFromBottom(controlHeight));
     spectrogramPanel->setBounds(leftPane);
 }
 

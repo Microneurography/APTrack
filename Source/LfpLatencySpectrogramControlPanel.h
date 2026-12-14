@@ -46,7 +46,12 @@ public:
     ~LfpLatencySpectrogramControlPanel() override;
 
     void paint(Graphics &g) override;
+    void paintOverChildren(Graphics &g) override;
     void resized() override;
+
+    bool isCollapsed() const;
+    void setCollapsed(bool shouldCollapse, bool notify = true);
+    int getPreferredHeight() const;
 
     void sliderValueChanged(Slider *sliderThatWasMoved) override;
     void sliderDragStarted(Slider *slider) override;
@@ -94,12 +99,16 @@ public:
     std::function<void(float low, float det, float high)> onThresholdsEdited;
     std::function<void(double maxRangeUv)> onScalePresetChanged;
     std::function<void()> onInteractionFinished;
+    std::function<void(bool collapsed)> onCollapsedChanged;
 
 private:
     static int getMaxStartingSample();
     static int getMaxSubsamplesPerWindow();
     static constexpr int kMinSearchBoxWidthSamples = 1;
     static constexpr int kMaxSearchBoxWidthSamples = 1000;
+    static constexpr int kHeaderHeight = 18;
+    static constexpr int kCollapsedHeight = 24;
+    static constexpr int kExpandedHeight = 128;
 
     double startingSampleToMs(int samples) const;
     int msToStartingSample(double ms) const;
@@ -112,6 +121,7 @@ private:
     void syncThresholdEditsFromSlider(bool forceUpdate = false);
     void syncRangeComboBoxFromSlider();
     void commitThresholdEdit(TextEditor &editor);
+    void updateChildVisibility();
     static String stripUvSuffix(const String &text);
 
     double sampleRateHz = 30000.0;
@@ -119,6 +129,7 @@ private:
     int cachedSubsamplesPerWindow = 60;
     int cachedSearchBoxWidth = 3;
 
+    bool collapsed = false;
     bool isUpdatingThresholdEdits = false;
     bool suppressInteractionFinished = false;
     Slider *activeDragSlider = nullptr;
@@ -126,6 +137,8 @@ private:
 
     Rectangle<int> leftCardBounds;
     Rectangle<int> rightCardBounds;
+
+    std::unique_ptr<TextButton> collapseToggleButton;
 
     std::unique_ptr<Label> startingSampleLabel;
     std::unique_ptr<Slider> startingSampleSlider;
