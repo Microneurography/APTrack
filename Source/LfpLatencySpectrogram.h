@@ -103,6 +103,7 @@ private:
     float cachedDetThresh = 20.0f;
     int cachedSearchLatency = 150;
     int cachedSearchHalfWidth = 30;
+    float cachedArtifactBlankingMs = 5.0f;
     std::vector<SpikeGroupOverlay> cachedOverlays;
 
     bool hasRenderedOnce = false;

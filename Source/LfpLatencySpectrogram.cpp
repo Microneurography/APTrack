@@ -261,6 +261,7 @@ void LfpLatencySpectrogram::update(LfpLatencyProcessor &processor, const LfpLate
     cachedDetThresh = content.getDetectionThreshold();
     cachedSearchLatency = content.getSearchBoxSampleLocation();
     cachedSearchHalfWidth = std::max(1, content.getSearchBoxWidth());
+    cachedArtifactBlankingMs = processor.getArtifactBlankingMs();
     cachedOverlays = processor.getSpikeGroupOverlays(cachedTracksToDisplay);
 
     const bool viewParamsUnchanged =
@@ -378,9 +379,16 @@ bool LfpLatencySpectrogram::computeAutoContrast(LfpLatencyProcessor &processor, 
         return false;
     }
 
+    const double sr = (cachedSampleRate > 0.0) ? cachedSampleRate : 30000.0;
+    const int blankSamples = std::clamp(
+        static_cast<int>(std::llround((static_cast<double>(processor.getArtifactBlankingMs()) * sr) / 1000.0)),
+        0,
+        DATA_CACHE_SIZE_SAMPLES - 1);
+    const int effectiveStart = (std::max(start, blankSamples) < end) ? std::max(start, blankSamples) : start;
+
     const int tracks = std::max(1, cachedTracksToDisplay);
     std::vector<float> samples;
-    samples.reserve(static_cast<size_t>(tracks) * static_cast<size_t>(end - start));
+    samples.reserve(static_cast<size_t>(tracks) * static_cast<size_t>(end - effectiveStart));
 
     for (int t = 0; t < tracks; ++t)
     {
@@ -389,7 +397,7 @@ bool LfpLatencySpectrogram::computeAutoContrast(LfpLatencyProcessor &processor, 
         {
             continue;
         }
-        for (int s = start; s < end; ++s)
+        for (int s = effectiveStart; s < end; ++s)
         {
             const float val = row[s];
             if (std::isfinite(val) && val >= 0.0f)
@@ -549,6 +557,35 @@ void LfpLatencySpectrogram::paint(Graphics &g)
             if (y >= 0.0f && y <= h)
             {
                 g.drawHorizontalLine(static_cast<int>(std::lround(y)), 0.0f, w);
+            }
+        }
+    }
+
+    if (cachedArtifactBlankingMs > 0.0f)
+    {
+        const float blankEndSample = static_cast<float>((static_cast<double>(cachedArtifactBlankingMs) * sr) / 1000.0);
+        if (blankEndSample > static_cast<float>(cachedStartSample))
+        {
+            const float yBottomEdge = std::clamp(sampleToY(static_cast<float>(cachedStartSample)), 0.0f, h);
+            const float yBlankTop = std::clamp(sampleToY(blankEndSample), 0.0f, h);
+            if (yBottomEdge > yBlankTop + 1.0f)
+            {
+                g.setColour(juce::Colour(0x3320242c));
+                g.fillRect(juce::Rectangle<float>(0.0f, yBlankTop, w, yBottomEdge - yBlankTop));
+
+                float dash[] = {4.0f, 3.0f};
+                g.setColour(juce::Colour(0x99ffb74d));
+                g.drawDashedLine(juce::Line<float>(0.0f, yBlankTop, w, yBlankTop), dash, 2, 1.0f);
+
+                if (yBottomEdge - yBlankTop >= 14.0f)
+                {
+                    g.setColour(juce::Colour(0xccffb74d));
+                    g.setFont(juce::Font(juce::FontOptions(10.0f)));
+                    g.drawText("Blank " + juce::String(cachedArtifactBlankingMs, 1) + " ms",
+                               juce::Rectangle<float>(6.0f, yBlankTop + 1.0f, 110.0f, 12.0f),
+                               juce::Justification::centredLeft,
+                               false);
+                }
             }
         }
     }

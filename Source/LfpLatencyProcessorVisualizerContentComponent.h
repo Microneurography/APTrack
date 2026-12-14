@@ -38,6 +38,7 @@
 #include "LfpLatencySpectrogramControlPanel.h"
 #include "LfpLatencyOtherControlPanel.h"
 #include "LfpLatencyRightMiddlePanel.h"
+#include "LfpLatencyWaveformPanel.h"
 #include "SpikeGroupTableContent.h"
 
 class LfpLatencySpectrogramControlPanel;
@@ -77,6 +78,9 @@ public:
     float getDetectionThreshold() const;
     int getColorStyleComboBoxSelectedId() const;
     void tryToSave();
+    void syncFromProcessorState();
+    void updateTriggerControlStates();
+    void updateTriggerSummary();
 
     std::tuple<float, float, float, float, Colour> getSearchBoxInfo() const;
 
@@ -154,6 +158,12 @@ private:
     // Stimulus control
     ScopedPointer<ppControllerVisualizer> ppControllerComponent;
 
+    ScopedPointer<ComboBox> triggerModeComboBox;
+    ScopedPointer<Label> triggerModeComboBoxLabel;
+
+    ScopedPointer<ComboBox> ttlLineComboBox;
+    ScopedPointer<Label> ttlLineComboBoxLabel;
+
     ScopedPointer<ComboBox> triggerChannelComboBox;
     ScopedPointer<Label> triggerChannelComboBoxLabel;
 
@@ -174,6 +184,7 @@ private:
 
     std::unique_ptr<Component> createSetupView();
     std::unique_ptr<Component> stimulusSettingsView;
+    std::unique_ptr<LfpLatencyWaveformPanel> waveformPanel;
     std::unique_ptr<LookAndFeel> apTrackLookAndFeel;
     juce::Component::SafePointer<juce::CallOutBox> activeCallOutBox;
 

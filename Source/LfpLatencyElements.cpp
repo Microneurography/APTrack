@@ -31,8 +31,13 @@
 LfpLatencyLabelTextEditor::LfpLatencyLabelTextEditor(const String &labelText)
 {
     label = new Label("Label", labelText);
-    label->setColour(juce::Label::textColourId, juce::Colours::white);
+    label->setColour(juce::Label::textColourId, juce::Colour(0xffd0d6e0));
     textEditor = new TextEditor("TextEditor");
+    textEditor->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff262930));
+    textEditor->setColour(juce::TextEditor::textColourId, juce::Colour(0xffe8ecf2));
+    textEditor->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff4a4f59));
+    textEditor->setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0xff6b8afd));
+    textEditor->setReadOnly(true);
 
     label->setJustificationType(juce::Justification::centred);
     label->attachToComponent(textEditor, true);
@@ -49,16 +54,22 @@ void LfpLatencyLabelTextEditor::resized()
 
 void LfpLatencyLabelTextEditor::setTextEditorText(const String &newText)
 {
-    textEditor->setText(newText);
+    textEditor->setText(newText, false);
 }
 
 // -------------------------------------------------------------
 LfpLatencyLabelSlider::LfpLatencyLabelSlider(const String &labelText)
 {
     label = new Label("Label", labelText);
-    label->setColour(juce::Label::textColourId, juce::Colours::white);
+    label->setColour(juce::Label::textColourId, juce::Colour(0xffd0d6e0));
     slider = new Slider(Slider::Rotary, Slider::TextBoxRight);
     slider->setName(labelText);
+    slider->setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xff262930));
+    slider->setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xffe8ecf2));
+    slider->setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0xff4a4f59));
+    slider->setColour(juce::Slider::rotarySliderFillColourId, juce::Colour(0xff6b8afd));
+    slider->setColour(juce::Slider::rotarySliderOutlineColourId, juce::Colour(0xff3a3f4a));
+    slider->setColour(juce::Slider::thumbColourId, juce::Colour(0xffe8ecf2));
 
     label->setJustificationType(juce::Justification::centred);
     label->attachToComponent(slider, true);

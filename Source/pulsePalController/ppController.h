@@ -62,6 +62,7 @@ public:
 
     bool initializeConnection(); // returns false if connection fails
     bool isProtocolRunning();
+    bool isPulsePalConnected() const { return pulsePalConnected; }
 
 private:
     void handleAsyncUpdate() override;

@@ -87,6 +87,47 @@ struct SpikeInfo
     int trackIndex = 0;              // the track index for the stimulus (currentTrack)
 };
 
+enum class TriggerSourceMode : int
+{
+    AnalogThreshold = 0,
+    DigitalTTL = 1
+};
+
+struct PersistentUiState
+{
+    float lowImageThreshold = 5.0f;
+    float highImageThreshold = 80.0f;
+    float detectionThreshold = 20.0f;
+    bool extendedColorScale = false;
+    int colorStyle = 1;
+    int searchBoxLocation = 150;
+    int searchBoxWidth = 100;
+    int subsamplesPerWindow = 60;
+    int startingSample = 0;
+    float stimulusVoltage = 0.0f;
+    float stimulusVoltageMin = 0.5f;
+    float stimulusVoltageMax = 10.0f;
+    int stimuli = 4;
+};
+
+struct WaveformSnapshot
+{
+    bool isUnitAligned = false; // true = per-unit peak-aligned ring; false = live search ROI
+    int groupIndex = -1;
+    std::vector<float> latestSamples;
+    std::vector<float> averageSamples;
+    std::vector<std::vector<float>> recentTraces;
+    int windowStartSample = 0; // relative to trigger (ROI mode) or -preSamples (unit mode)
+    int roiStartOffset = 0;
+    int roiEndOffset = 0;
+    int centerOffset = 0;      // peak index (preSamples) in unit mode, or ROI center
+    int avgSweepCount = 0;     // hit count in unit ring (or 1 in live ROI mode)
+    float latestSignedPeak = 0.0f;
+    int latestPeakOffset = -1;
+    uint32_t currentTrack = 0;
+    double sampleRate = 30000.0;
+};
+
 class SpikeGroup
 {
 public:
@@ -97,11 +138,46 @@ public:
     };
 
     static constexpr size_t kRecentHistoryWindow = 10;
+    static constexpr int kUnitWaveformRingSize = 20;
+    static constexpr int kUnitWaveformPreSamples = 45;
+    static constexpr int kUnitWaveformPostSamples = 75;
+    static constexpr int kUnitWaveformLength = kUnitWaveformPreSamples + kUnitWaveformPostSamples;
 
     SpikeGroup() : spikeHistory(), recentHistory(), templateSpike(), isTracking(false), isActive(false)
     {
         spikeHistory.reserve(1000);
     };
+
+    void pushWaveform(const float *sweepSigned, int sweepLen, int peakSampleLatency, double sr, uint32_t trackId)
+    {
+        auto &dst = waveformRing[static_cast<size_t>(waveformRingHead)];
+        if (sweepSigned != nullptr && sweepLen > 0)
+        {
+            for (int i = 0; i < kUnitWaveformLength; ++i)
+            {
+                const int srcIdx = peakSampleLatency - kUnitWaveformPreSamples + i;
+                dst[static_cast<size_t>(i)] = (srcIdx >= 0 && srcIdx < sweepLen) ? sweepSigned[srcIdx] : 0.0f;
+            }
+            lastWaveformSignedPeak = (peakSampleLatency >= 0 && peakSampleLatency < sweepLen) ? sweepSigned[peakSampleLatency] : 0.0f;
+        }
+        else
+        {
+            dst.fill(0.0f);
+            lastWaveformSignedPeak = 0.0f;
+        }
+        lastWaveformSampleRate = (sr > 0.0) ? sr : 30000.0;
+        lastWaveformTrack = trackId;
+        waveformRingHead = (waveformRingHead + 1) % kUnitWaveformRingSize;
+        waveformRingCount = std::min(waveformRingCount + 1, kUnitWaveformRingSize);
+    }
+
+    void clearWaveforms()
+    {
+        waveformRingHead = 0;
+        waveformRingCount = 0;
+        lastWaveformSignedPeak = 0.0f;
+        lastWaveformTrack = 0;
+    }
 
     std::vector<SpikeInfo> spikeHistory;
     std::deque<RecentTrial> recentHistory;
@@ -110,6 +186,13 @@ public:
     bool isActive;                      // is this spike currently active
     float stimulusVoltage50pct = -1.0f; // the last known 50pct firing voltage
     uint32_t lastEvaluatedTrack = 0;
+
+    std::array<std::array<float, kUnitWaveformLength>, kUnitWaveformRingSize> waveformRing{};
+    int waveformRingHead = 0;
+    int waveformRingCount = 0;
+    double lastWaveformSampleRate = 30000.0;
+    float lastWaveformSignedPeak = 0.0f;
+    uint32_t lastWaveformTrack = 0;
 };
 
 struct SpikeGroupSnapshot
@@ -177,10 +260,12 @@ public:
     static void loadRecoveryData(std::unordered_map<std::string, juce::String> *valuesMap);
 
     /** Saving custom settings to XML. */
-    virtual void saveCustomParametersToXml(XmlElement *parentElement) override;
+    void saveCustomParametersToXml(XmlElement *parentElement) override;
 
     /** Load custom settings from XML*/
-    virtual void loadCustomParametersFromXml(XmlElement *customParamsXml) override;
+    void loadCustomParametersFromXml(XmlElement *customParamsXml) override;
+
+    void handleTTLEvent(TTLEventPtr event) override;
 
     virtual void createEventChannels();
 
@@ -190,6 +275,30 @@ public:
     bool startAcquisition() override;
     bool stopAcquisition() override;
     double getActiveDataSampleRate() const;
+
+    int getTriggerSourceMode() const;
+    void setTriggerSourceMode(int mode);
+    int getTriggerTtlLine() const;
+    void setTriggerTtlLine(int line);
+    float getTriggerRefractoryMs() const;
+    void setTriggerRefractoryMs(float ms);
+    float getArtifactBlankingMs() const;
+    void setArtifactBlankingMs(float ms);
+    float getTriggerThreshold() const;
+    void setTriggerThreshold(float v);
+    int getDataChannelIndex() const;
+    void setDataChannelIndex(int idx);
+    int getTriggerChannelIndex() const;
+    void setTriggerChannelIndex(int idx);
+
+    PersistentUiState getPersistentUiState() const;
+    void setPersistentUiState(const PersistentUiState &state);
+    uint64_t getStateRevision() const;
+    void bumpStateRevision();
+
+    bool getUnitWaveformSnapshot(int groupIndex, WaveformSnapshot &out) const;
+    bool getLiveRoiWaveformSnapshot(int centerSample, int halfWindow, WaveformSnapshot &out) const;
+    void resetUnitWaveformRing(int groupIndex);
 
     /** Method to allow the visualizer to check eventDetection flag*/
     bool checkEventReceived();
@@ -295,10 +404,11 @@ private:
     void trackThreshold();
 
     std::vector<SpikeGroup> spikeGroups; // The groups of spikes that have been traced
-    std::mutex spikeGroups_mutex;
+    mutable std::mutex spikeGroups_mutex;
 
     std::vector<float> dataCache;
     std::vector<float> currentSweepSigned;
+    std::atomic<uint32_t> currentSweepSignedTrackId{0};
     std::vector<int64_t> dataCacheTimestamps;
     std::vector<double> dataCacheTriggerTimestampsSec;
     std::vector<double> dataCacheSampleRates;
@@ -308,6 +418,19 @@ private:
 
     std::atomic<bool> eventReceived{false};
     int refractorySamplesRemaining = 0;
+
+    std::atomic<int> triggerSourceMode{0};
+    std::atomic<int> triggerTtlLine{0};
+    std::atomic<float> triggerRefractoryMs{200.0f};
+    std::atomic<float> artifactBlankingMs{5.0f};
+
+    std::array<int, 32> pendingTtlTriggerSamples{};
+    size_t numPendingTtlTriggers = 0;
+    uint16_t activeProcessDataStreamId = 0;
+    int64_t activeProcessDataBlockStartSample = 0;
+    double activeProcessDataBlockStartTs = -1.0;
+    double activeProcessDataSr = 30000.0;
+    int activeProcessDataNSamples = 0;
 
     EventChannel *pulsePalEventPtr = nullptr;
     EventChannel *spikeEventPtr = nullptr;
@@ -319,6 +442,10 @@ private:
     int peakThreshold = 0;
 
     std::atomic<float> stimulus_threshold{2.5f};
+
+    mutable std::mutex persistentState_mutex;
+    PersistentUiState persistentUiState;
+    std::atomic<uint64_t> stateRevision{0};
 
     std::mutex messageQueue_mutex;
     std::queue<String> messages;

@@ -28,15 +28,16 @@
 
 #include <VisualizerEditorHeaders.h>
 #include <EditorHeaders.h>
+#include <cstdint>
+#include <memory>
 #include "LfpLatencyProcessor.h"
 #include "LfpLatencyProcessorVisualizer.h"
 
 /**
-    This class serves as a template for creating new editors.
+    Compact editor strip for APTrack inside the Open Ephys signal chain.
 
-    If this were a real editor, this comment section would be used to
-    describe the editor's structure. In this example, the editor will
-    have a single button which will set a parameter in the processor.
+    Provides quick data/trigger channel (or TTL line) selection, PulsePal
+    connection status indicator, and sweep/unit latency readout.
 
     @see VisualizerEditor, GenericEditor
 */
@@ -47,42 +48,44 @@ public:
     LfpLatencyProcessorEditor(GenericProcessor *parentNode, bool useDefaultParameterEditors);
 
     /** The class destructor, used to deallocate memory */
-    ~LfpLatencyProcessorEditor();
+    ~LfpLatencyProcessorEditor() override;
 
-    /**
-        Unlike processors, which have a minimum set of required methods,
-        editor are completely customized. There are still a couple of
-        sometimes useful overloaded methods, which will appear here
-    */
+    /** Paints the PulsePal connection LED and label. */
+    void paint(Graphics &g) override;
 
     /** This method executes each time editor is resized. */
     void resized() override;
 
+    /** Called whenever there is a change in the signal chain or it refreshes. */
+    void updateSettings() override;
+
     /** Creates new canvas for visualizer editor. */
     Visualizer *createNewCanvas() override;
 
-    /** Called to inform the editor that acquisition is about to start*/
-    // void startAcquisition();
-
-    /** Called to inform the editor that acquisition has just stopped*/
-    // void stopAcquisition();
-
-    /** Called whenever there is a change in the signal chain or it refreshes.
-      It's called after the processors' same named method.
-      */
-    // void updateSettings();
-
 private:
-    LfpLatencyProcessor *processor;
+    struct StatusPoller : juce::Timer
+    {
+        explicit StatusPoller(LfpLatencyProcessorEditor &ownerRef) : owner(ownerRef) {}
+        void timerCallback() override { owner.refreshFromProcessor(); }
+        LfpLatencyProcessorEditor &owner;
+    };
 
-    // ScopedPointer<LookAndFeel> m_contentLookAndFeel;
+    void syncControlsFromProcessor(bool forceRebuild);
+    void refreshFromProcessor();
 
-    /**
-        Here would be all the required internal variables.
-        In this case, we have a single button.
-    */
-    // Always use JUCE RAII classes instead of pure pointers.
-    // ScopedPointer<Button> exampleButton;
+    LfpLatencyProcessor *processor = nullptr;
+
+    std::unique_ptr<juce::Label> dataChannelLabel;
+    std::unique_ptr<juce::ComboBox> dataChannelBox;
+    std::unique_ptr<juce::Label> triggerChannelLabel;
+    std::unique_ptr<juce::ComboBox> triggerChannelBox;
+    std::unique_ptr<juce::Label> statusLabel;
+    std::unique_ptr<StatusPoller> statusPoller;
+
+    int lastTriggerMode = -1;
+    int lastNumChannels = -1;
+    uint64_t lastStateRevision = 0;
+    bool pulsePalConnected = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LfpLatencyProcessorEditor);
 };

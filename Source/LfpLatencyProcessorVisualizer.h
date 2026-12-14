@@ -27,6 +27,7 @@
 #define LFPLATENCYPROCESSORVISUALIZER_H_INCLUDED
 
 #include <VisualizerEditorHeaders.h>
+#include <cstdint>
 #include "LfpLatencyProcessor.h"
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
 
@@ -73,6 +74,7 @@ public:
 private:
     // Pointer to processor
     LfpLatencyProcessor *processor = nullptr;
+    uint64_t lastSeenStateRevision = 0;
 
     friend class LfpLatencyProcessorVisualizerContentComponent;
     friend class TableContent;

@@ -32,6 +32,7 @@
 #define LFPLATENCYOTHERCONTROLPANEL_H
 
 #include <EditorHeaders.h>
+#include <memory>
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
 #include "LfpLatencyElements.h"
 
@@ -42,7 +43,10 @@ class LfpLatencyOtherControlPanel : public Component
 {
 public:
     LfpLatencyOtherControlPanel(LfpLatencyProcessorVisualizerContentComponent *content);
+    void paint(Graphics &g) override;
     void resized() override;
+
+    void setTriggerSummaryText(const String &text);
 
     /** Get options button bounds in this panel's parent, which should be LfpLatencyProcessorVisualizerContentComponent.
         This method could be used for positioning of setup box.
@@ -56,45 +60,13 @@ public:
 
     std::map<String, Rectangle<int>> getTableBounds() const;
 
-    /*
-    int getColorStyleSelectedId() const;
-
-    int getTriggerChannelSelectedId() const;
-    void setTriggerChannelSelectedId(int newItemId);
-    void clearTriggerChannel();
-    void addTriggerChannelSectionHeading(const String& headingName);
-    void addTriggerChannelItem(const String& newItemText, int newItemId);
-    int getTriggerChannelNumItems() const;
-
-    int getDataChannelSelectedId() const;
-    void setDataChannelSelectedId(int newItemId);
-    void clearDataChannel();
-    void addDataChannelSectionHeading(const String& headingName);
-    void addDataChannelItem(const String& newItemText, int newItemId);
-    int getDataChannelNumItems() const;
-
-    bool getTrackSpikeToggleState() const;
-    bool getTrackThresholdToggleState() const;
-    */
-
-    /* If shouldBeEnabled set to false, will also toggle the button to false. */
-    // void setTrackThresholdEnabled(bool shouldBeEnabled);
 private:
-    ScopedPointer<GroupComponent> outline;
+    std::unique_ptr<Label> triggerSummaryLabel;
 
     ScopedPointer<TextButton> setup;
     ScopedPointer<TextButton> options;
 
     Rectangle<int> getBoundsInPanelParent(const Rectangle<int> &bounds) const;
-
-    /*
-    ScopedPointer<LfpLatencyLabelComboBox> colorStyle;
-    ScopedPointer<LfpLatencyLabelToggleButton> extendedColorScale;
-    ScopedPointer<LfpLatencyLabelComboBox> triggerChannel;
-    ScopedPointer<LfpLatencyLabelComboBox> dataChannel;
-    ScopedPointer<LfpLatencyLabelToggleButton> trackSpike;
-    ScopedPointer<LfpLatencyLabelToggleButton> trackThreshold;
-    */
 };
 
 #endif
