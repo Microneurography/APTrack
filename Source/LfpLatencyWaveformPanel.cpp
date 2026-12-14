@@ -265,7 +265,7 @@ void LfpLatencyWaveformPanel::paint(Graphics &g)
     };
 
     {
-        juce::Graphics::ScopedSaveState clipState(g);
+        g.saveState();
         g.reduceClipRegion(plotBounds.reduced(1));
 
         // Dashed zero line and +/- detection threshold lines
@@ -477,6 +477,7 @@ void LfpLatencyWaveformPanel::paint(Graphics &g)
                 }
             }
         }
+        g.restoreState();
     }
 
     // Corner Y scale labels
