@@ -40,6 +40,7 @@
 #include "LfpLatencyRightMiddlePanel.h"
 #include "LfpLatencyStimulusPanel.h"
 #include "LfpLatencyWaveformPanel.h"
+#include "MultiChannelGridPanel.h"
 #include "SpikeGroupTableContent.h"
 
 class LfpLatencySpectrogramControlPanel;
@@ -152,6 +153,9 @@ private:
     ScopedPointer<TableListBox> spikeTracker;
     ScopedPointer<TextButton> addNewSpikeButton;
     std::unique_ptr<TextButton> exportCsvButton;
+    std::unique_ptr<TextButton> toggleChannelGridButton;
+    std::unique_ptr<MultiChannelGridPanel> multiChannelGridPanel;
+    bool showChannelGrid = true;
 
     ScopedPointer<Slider> stimuliNumberSlider;
     ScopedPointer<TextEditor> stimuliNumber;

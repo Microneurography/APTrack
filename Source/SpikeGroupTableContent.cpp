@@ -183,6 +183,21 @@ Component *SpikeGroupTableContent::refreshComponentForCell(int rowNumber, int co
             }
             return label;
         }
+        if (columnId == Columns::channel_info)
+        {
+            auto *label = dynamic_cast<UpdatingTextColumnComponent *>(existingComponentToUpdate);
+            if (label == nullptr)
+            {
+                label = new UpdatingTextColumnComponent(*this, rowNumber, columnId);
+            }
+            std::string chText = snapshot.primaryChannelName.empty() ? "--" : snapshot.primaryChannelName;
+            if (snapshot.consistentChannelCount > 1)
+            {
+                chText += " (+" + std::to_string(snapshot.consistentChannelCount - 1) + ")";
+            }
+            label->setText(chText, juce::NotificationType::dontSendNotification);
+            return label;
+        }
     }
     return nullptr;
 }

@@ -325,14 +325,15 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     spikeTracker->getHeader().setColour(TableHeaderComponent::backgroundColourId, juce::Colour(0xff2c303a));
     spikeTracker->getHeader().setColour(TableHeaderComponent::textColourId, juce::Colour(0xffe8ecf2));
     spikeTracker->getHeader().setColour(TableHeaderComponent::outlineColourId, juce::Colour(0xff3d424d));
-    spikeTracker->getHeader().addColumn("#", 1, 32);
-    spikeTracker->getHeader().addColumn("Latency", 2, 78);
-    spikeTracker->getHeader().addColumn("Hit %", 3, 70);
-    spikeTracker->getHeader().addColumn("Det. (uV)", 4, 72);
-    spikeTracker->getHeader().addColumn("Select", 5, 48);
-    spikeTracker->getHeader().addColumn("Track V", 6, 54);
-    spikeTracker->getHeader().addColumn("50% Thresh", 8, 76);
-    spikeTracker->getHeader().addColumn("Del", 7, 38);
+    spikeTracker->getHeader().addColumn("#", 1, 30);
+    spikeTracker->getHeader().addColumn("Ch", 9, 64);
+    spikeTracker->getHeader().addColumn("Latency", 2, 74);
+    spikeTracker->getHeader().addColumn("Hit %", 3, 66);
+    spikeTracker->getHeader().addColumn("Det. (uV)", 4, 68);
+    spikeTracker->getHeader().addColumn("Select", 5, 46);
+    spikeTracker->getHeader().addColumn("Track V", 6, 52);
+    spikeTracker->getHeader().addColumn("50% Thresh", 8, 72);
+    spikeTracker->getHeader().addColumn("Del", 7, 36);
     spikeTracker->updateContent();
 
     addAndMakeVisible(addNewSpikeButton = new juce::TextButton("+ Add Spike"));
@@ -389,6 +390,59 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
         repaint();
     };
     addAndMakeVisible(stimulusPanel.get());
+
+    toggleChannelGridButton = std::make_unique<juce::TextButton>("Ch Grid");
+    toggleChannelGridButton->setClickingTogglesState(true);
+    toggleChannelGridButton->setToggleState(showChannelGrid, juce::dontSendNotification);
+    toggleChannelGridButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2c313c));
+    toggleChannelGridButton->setColour(TextButton::buttonOnColourId, juce::Colour(0xff2e5246));
+    toggleChannelGridButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    toggleChannelGridButton->setColour(TextButton::textColourOnId, juce::Colour(0xffe8ecf2));
+    toggleChannelGridButton->setTooltip("Show or hide multi-channel peak & consistent-timing grid");
+    toggleChannelGridButton->onClick = [this]()
+    {
+        showChannelGrid = toggleChannelGridButton->getToggleState();
+        resized();
+        repaint();
+    };
+    addAndMakeVisible(toggleChannelGridButton.get());
+
+    multiChannelGridPanel = std::make_unique<MultiChannelGridPanel>();
+    multiChannelGridPanel->onChannelSelectedForView = [this](int globalChannelIndex)
+    {
+        if (globalChannelIndex < 0)
+        {
+            return;
+        }
+        if (dataChannelComboBox != nullptr && globalChannelIndex < dataChannelComboBox->getNumItems())
+        {
+            dataChannelComboBox->setSelectedId(globalChannelIndex + 1, juce::dontSendNotification);
+        }
+        if (processor != nullptr)
+        {
+            processor->changeParameter(4, static_cast<float>(globalChannelIndex));
+        }
+        repaint();
+    };
+    multiChannelGridPanel->onChannelAssignedAsPrimary = [this](int globalChannelIndex)
+    {
+        if (globalChannelIndex < 0 || processor == nullptr)
+        {
+            return;
+        }
+        processor->setSelectedSpikePrimaryChannel(globalChannelIndex);
+        if (dataChannelComboBox != nullptr && globalChannelIndex < dataChannelComboBox->getNumItems())
+        {
+            dataChannelComboBox->setSelectedId(globalChannelIndex + 1, juce::dontSendNotification);
+        }
+        processor->changeParameter(4, static_cast<float>(globalChannelIndex));
+        if (spikeTracker != nullptr)
+        {
+            spikeTracker->updateContent();
+        }
+        repaint();
+    };
+    addAndMakeVisible(multiChannelGridPanel.get());
 
     colorStyleComboBox->setSelectedId(colorStyle, juce::dontSendNotification);
 
@@ -782,10 +836,28 @@ void LfpLatencyProcessorVisualizerContentComponent::resized()
     }
 
     auto leftPane = area;
+    const bool displayGrid = showChannelGrid && multiChannelGridPanel != nullptr && leftPane.getWidth() >= 520;
+    if (multiChannelGridPanel != nullptr)
+    {
+        multiChannelGridPanel->setVisible(displayGrid);
+        if (displayGrid)
+        {
+            const int gridWidth = std::clamp(leftPane.getWidth() / 3, 210, 260);
+            auto gridArea = leftPane.removeFromRight(gridWidth);
+            leftPane.removeFromRight(4);
+            multiChannelGridPanel->setBounds(gridArea.reduced(0, 2));
+        }
+    }
+
     const int tableHeight = std::clamp(static_cast<int>(0.22 * leftPane.getHeight()), 120, 200);
     auto leftBottom = leftPane.removeFromBottom(tableHeight);
 
     auto bottomToolbar = leftBottom.removeFromBottom(24);
+    if (toggleChannelGridButton != nullptr)
+    {
+        toggleChannelGridButton->setBounds(bottomToolbar.removeFromLeft(72));
+        bottomToolbar.removeFromLeft(4);
+    }
     exportCsvButton->setBounds(bottomToolbar.removeFromRight(95));
     bottomToolbar.removeFromRight(4);
     addNewSpikeButton->setBounds(bottomToolbar.removeFromRight(100));
@@ -980,7 +1052,7 @@ void LfpLatencyProcessorVisualizerContentComponent::exportSpikeHistoryToCsv()
 
     const double sr = (std::isfinite(currentSampleRate) && currentSampleRate > 0.0) ? currentSampleRate : 30000.0;
     std::ostringstream csv;
-    csv << "spikeGroup,trackIndex,spikeSampleNumber,triggerSampleNumber,spikeTimestamp_s,triggerTimestamp_s,spikeSampleLatency_samples,spikeLatency_ms,spikePeakValue_uV,threshold_uV,stimulusVoltage_V,sampleRate_Hz,streamId\n";
+    csv << "spikeGroup,primaryChannel,trackIndex,spikeSampleNumber,triggerSampleNumber,spikeTimestamp_s,triggerTimestamp_s,spikeSampleLatency_samples,spikeLatency_ms,spikePeakValue_uV,threshold_uV,stimulusVoltage_V,sampleRate_Hz,streamId\n";
     csv << std::fixed;
     for (const auto &row : rows)
     {
@@ -993,6 +1065,7 @@ void LfpLatencyProcessorVisualizerContentComponent::exportSpikeHistoryToCsv()
         const float stimVal = std::isfinite(row.info.stimulusVoltage) ? row.info.stimulusVoltage : 0.0f;
 
         csv << (row.groupIndex + 1) << ","
+            << row.info.primaryChannel << ","
             << row.info.trackIndex << ","
             << row.info.spikeSampleNumber << ","
             << row.info.triggerSampleNumber << ","

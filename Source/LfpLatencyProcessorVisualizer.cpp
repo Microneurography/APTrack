@@ -214,6 +214,16 @@ void LfpLatencyProcessorVisualizer::timerCallback()
     }
     content.spikeTracker->updateContent();
 
+    if (content.multiChannelGridPanel != nullptr && content.multiChannelGridPanel->isVisible())
+    {
+        const auto mcSnap = processor->getMultiChannelSnapshot(content.getSearchBoxSampleLocation(), content.getSearchBoxWidth());
+        content.multiChannelGridPanel->updateSnapshot(mcSnap,
+                                                      content.getColorStyleComboBoxSelectedId(),
+                                                      content.getLowImageThreshold(),
+                                                      content.getDetectionThreshold(),
+                                                      content.getHighImageThreshold());
+    }
+
     std::ostringstream ss_ms_latency;
     ss_ms_latency << std::fixed << std::setprecision(2) << (static_cast<float>(content.getSearchBoxSampleLocation()) * 1000.0f) / sampleRate;
     content.rightMiddlePanel->setROISpikeLatencyText(ss_ms_latency.str());

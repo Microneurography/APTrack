@@ -44,7 +44,8 @@ public:
         track_spike_button = 5,
         threshold_spike_button = 6,
         delete_button = 7,
-        pct50stimulus = 8
+        pct50stimulus = 8,
+        channel_info = 9
     };
     SpikeGroupTableContent(LfpLatencyProcessor *processor);
     ~SpikeGroupTableContent();

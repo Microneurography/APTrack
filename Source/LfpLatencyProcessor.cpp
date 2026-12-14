@@ -55,6 +55,8 @@ LfpLatencyProcessor::LfpLatencyProcessor()
       dataCacheSampleRates(DATA_CACHE_SIZE_TRACKS, 30000.0),
       dataCacheStreamIds(DATA_CACHE_SIZE_TRACKS, 0),
       sweepActive(false),
+      multiChannelSweepAbs(static_cast<size_t>(MAX_MONITORED_CHANNELS) * DATA_CACHE_SIZE_SAMPLES, 0.0f),
+      multiChannelSweepSigned(static_cast<size_t>(MAX_MONITORED_CHANNELS) * DATA_CACHE_SIZE_SAMPLES, 0.0f),
       eventReceived(false),
       refractorySamplesRemaining(0),
       samplesPerSubsampleWindow(60),
@@ -63,6 +65,7 @@ LfpLatencyProcessor::LfpLatencyProcessor()
 {
     pulsePalController = std::make_unique<ppController>(this);
     spikeGroups.reserve(100);
+    monitoredChannels.reserve(MAX_MONITORED_CHANNELS);
 }
 
 LfpLatencyProcessor::~LfpLatencyProcessor()
@@ -112,9 +115,96 @@ void LfpLatencyProcessor::setStimulusVoltage(float sv)
     stimulusVoltage = sv;
 }
 
+void LfpLatencyProcessor::rebuildMonitoredChannelsLocked(uint16_t preferredStreamId)
+{
+    monitoredChannels.clear();
+    monitoredStreamId = 0;
+
+    const int totalChannels = getTotalContinuousChannels();
+    if (totalChannels <= 0)
+    {
+        numMonitoredChannels.store(0, std::memory_order_release);
+        return;
+    }
+
+    uint16_t targetStreamId = preferredStreamId;
+    if (targetStreamId == 0)
+    {
+        const int curDataIdx = dataChannel_idx.load(std::memory_order_relaxed);
+        if (curDataIdx >= 0 && curDataIdx < totalChannels)
+        {
+            if (const ContinuousChannel *ch = getContinuousChannel(curDataIdx))
+            {
+                targetStreamId = ch->getStreamId();
+            }
+        }
+    }
+
+    if (targetStreamId == 0)
+    {
+        if (const ContinuousChannel *ch = getContinuousChannel(0))
+        {
+            targetStreamId = ch->getStreamId();
+        }
+    }
+
+    if (targetStreamId == 0)
+    {
+        numMonitoredChannels.store(0, std::memory_order_release);
+        return;
+    }
+
+    auto appendChannels = [&](bool electrodeOnly)
+    {
+        int localCounter = 0;
+        for (int idx = 0; idx < totalChannels && static_cast<int>(monitoredChannels.size()) < MAX_MONITORED_CHANNELS; ++idx)
+        {
+            const ContinuousChannel *ch = getContinuousChannel(idx);
+            if (ch == nullptr || ch->getStreamId() != targetStreamId)
+            {
+                continue;
+            }
+            const int localIdx = localCounter++;
+            if (electrodeOnly && ch->getChannelType() != ContinuousChannel::ELECTRODE)
+            {
+                continue;
+            }
+            MonitoredChannelInfo info;
+            info.globalIndex = idx;
+            info.localIndex = localIdx;
+            const std::string chName = ch->getName().toStdString();
+            info.name = chName.empty() ? ("CH" + std::to_string(localIdx + 1)) : chName;
+            monitoredChannels.push_back(std::move(info));
+        }
+    };
+
+    appendChannels(true);
+    if (monitoredChannels.empty())
+    {
+        appendChannels(false);
+    }
+
+    monitoredStreamId = targetStreamId;
+    numMonitoredChannels.store(static_cast<int>(monitoredChannels.size()), std::memory_order_release);
+}
+
+int LfpLatencyProcessor::findMonitoredSlotLocked(int globalChannelIndex) const
+{
+    for (size_t i = 0; i < monitoredChannels.size(); ++i)
+    {
+        if (monitoredChannels[i].globalIndex == globalChannelIndex)
+        {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 void LfpLatencyProcessor::updateSettings()
 {
     createEventChannels();
+    const std::lock_guard<std::mutex> lock(monitoredChannels_mutex);
+    rebuildMonitoredChannelsLocked(0);
 }
 
 double LfpLatencyProcessor::getActiveDataSampleRate() const
@@ -188,7 +278,32 @@ int LfpLatencyProcessor::getDataChannelIndex() const
 
 void LfpLatencyProcessor::setDataChannelIndex(int idx)
 {
-    dataChannel_idx.store(std::max(0, idx), std::memory_order_relaxed);
+    const int newIdx = std::max(0, idx);
+    const int prevIdx = dataChannel_idx.exchange(newIdx, std::memory_order_relaxed);
+    if (newIdx != prevIdx)
+    {
+        const std::lock_guard<std::mutex> lock(monitoredChannels_mutex);
+        const int totalCh = getTotalContinuousChannels();
+        if (newIdx >= 0 && newIdx < totalCh)
+        {
+            if (const ContinuousChannel *ch = getContinuousChannel(newIdx))
+            {
+                if (ch->getStreamId() != monitoredStreamId)
+                {
+                    rebuildMonitoredChannelsLocked(ch->getStreamId());
+                }
+            }
+        }
+        const int monSlot = findMonitoredSlotLocked(newIdx);
+        const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+        if (monSlot >= 0 && ct > 0)
+        {
+            const uint32_t trackSlot = ct % DATA_CACHE_SIZE_TRACKS;
+            std::copy_n(multiChannelSweepAbs.data() + static_cast<size_t>(monSlot) * DATA_CACHE_SIZE_SAMPLES,
+                        DATA_CACHE_SIZE_SAMPLES,
+                        dataCache.data() + static_cast<size_t>(trackSlot) * DATA_CACHE_SIZE_SAMPLES);
+        }
+    }
 }
 
 int LfpLatencyProcessor::getTriggerChannelIndex() const
@@ -360,6 +475,16 @@ bool LfpLatencyProcessor::startAcquisition()
     eventReceived.store(false, std::memory_order_release);
     std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
     currentSweepSignedTrackId.store(0, std::memory_order_release);
+    {
+        const std::lock_guard<std::mutex> lock(monitoredChannels_mutex);
+        rebuildMonitoredChannelsLocked(0);
+        const int monCount = static_cast<int>(monitoredChannels.size());
+        if (monCount > 0)
+        {
+            std::fill_n(multiChannelSweepAbs.begin(), static_cast<size_t>(monCount) * DATA_CACHE_SIZE_SAMPLES, 0.0f);
+            std::fill_n(multiChannelSweepSigned.begin(), static_cast<size_t>(monCount) * DATA_CACHE_SIZE_SAMPLES, 0.0f);
+        }
+    }
     return true;
 }
 
@@ -374,6 +499,15 @@ bool LfpLatencyProcessor::stopAcquisition()
     eventReceived.store(false, std::memory_order_release);
     std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
     currentSweepSignedTrackId.store(0, std::memory_order_release);
+    {
+        const std::lock_guard<std::mutex> lock(monitoredChannels_mutex);
+        const int monCount = static_cast<int>(monitoredChannels.size());
+        if (monCount > 0)
+        {
+            std::fill_n(multiChannelSweepAbs.begin(), static_cast<size_t>(monCount) * DATA_CACHE_SIZE_SAMPLES, 0.0f);
+            std::fill_n(multiChannelSweepSigned.begin(), static_cast<size_t>(monCount) * DATA_CACHE_SIZE_SAMPLES, 0.0f);
+        }
+    }
     return true;
 }
 
@@ -493,6 +627,9 @@ void LfpLatencyProcessor::addSpikeGroup(SpikeInfo templateSpike, bool isSelected
     s.templateSpike = templateSpike;
     s.templateSpike.windowSize = std::max(1, s.templateSpike.windowSize);
     s.templateSpike.spikeSampleLatency = std::clamp(s.templateSpike.spikeSampleLatency, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+    const int defaultCh = dataChannel_idx.load(std::memory_order_relaxed);
+    s.primaryChannel = (templateSpike.primaryChannel >= 0) ? templateSpike.primaryChannel : defaultCh;
+    s.templateSpike.primaryChannel = s.primaryChannel;
     s.spikeHistory.reserve(100);
     if (isSelected)
     {
@@ -517,25 +654,32 @@ void LfpLatencyProcessor::removeSpikeGroup(int i)
 
 bool LfpLatencyProcessor::getSpikeGroupSnapshot(int i, SpikeGroupSnapshot &out)
 {
-    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
-    if (i < 0 || static_cast<size_t>(i) >= spikeGroups.size())
+    int primaryCh = -1;
     {
-        return false;
-    }
-    const auto &sg = spikeGroups[static_cast<size_t>(i)];
-    out.templateSpike = sg.templateSpike;
-    out.isTracking = sg.isTracking;
-    out.isActive = sg.isActive;
-    out.stimulusVoltage50pct = sg.stimulusVoltage50pct;
-    out.recentHits = 0;
-    for (const auto &trial : sg.recentHistory)
-    {
-        if (trial.detected)
+        const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+        if (i < 0 || static_cast<size_t>(i) >= spikeGroups.size())
         {
-            ++out.recentHits;
+            return false;
         }
+        const auto &sg = spikeGroups[static_cast<size_t>(i)];
+        out.templateSpike = sg.templateSpike;
+        primaryCh = (sg.primaryChannel >= 0) ? sg.primaryChannel : dataChannel_idx.load(std::memory_order_relaxed);
+        out.primaryChannel = primaryCh;
+        out.consistentChannelCount = sg.consistentChannelCount;
+        out.isTracking = sg.isTracking;
+        out.isActive = sg.isActive;
+        out.stimulusVoltage50pct = sg.stimulusVoltage50pct;
+        out.recentHits = 0;
+        for (const auto &trial : sg.recentHistory)
+        {
+            if (trial.detected)
+            {
+                ++out.recentHits;
+            }
+        }
+        out.recentTrials = static_cast<int>(sg.recentHistory.size());
     }
-    out.recentTrials = static_cast<int>(sg.recentHistory.size());
+    out.primaryChannelName = getChannelShortName(primaryCh);
     return true;
 }
 
@@ -719,6 +863,294 @@ void LfpLatencyProcessor::setSelectedSpikeWindow(int window)
     }
 }
 
+void LfpLatencyProcessor::setSelectedSpikePrimaryChannel(int globalChannelIndex)
+{
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    for (size_t i = 0; i < spikeGroups.size(); ++i)
+    {
+        if (spikeGroups[i].isActive)
+        {
+            auto &sg = spikeGroups[i];
+            if (sg.primaryChannel != globalChannelIndex)
+            {
+                sg.primaryChannel = globalChannelIndex;
+                sg.templateSpike.primaryChannel = globalChannelIndex;
+                sg.channelHitHistory.clear();
+                sg.channelStats.clear();
+                sg.consistentChannelCount = 0;
+            }
+            return;
+        }
+    }
+}
+
+void LfpLatencyProcessor::setSpikeGroupPrimaryChannel(int groupIndex, int globalChannelIndex)
+{
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    if (groupIndex < 0 || static_cast<size_t>(groupIndex) >= spikeGroups.size())
+    {
+        return;
+    }
+    auto &sg = spikeGroups[static_cast<size_t>(groupIndex)];
+    if (sg.primaryChannel != globalChannelIndex)
+    {
+        sg.primaryChannel = globalChannelIndex;
+        sg.templateSpike.primaryChannel = globalChannelIndex;
+        sg.channelHitHistory.clear();
+        sg.channelStats.clear();
+        sg.consistentChannelCount = 0;
+    }
+}
+
+int LfpLatencyProcessor::getMonitoredChannelCount() const
+{
+    return numMonitoredChannels.load(std::memory_order_acquire);
+}
+
+std::string LfpLatencyProcessor::getChannelShortName(int globalChannelIndex) const
+{
+    if (globalChannelIndex < 0)
+    {
+        return "--";
+    }
+    {
+        const std::lock_guard<std::mutex> lock(monitoredChannels_mutex);
+        for (const auto &ch : monitoredChannels)
+        {
+            if (ch.globalIndex == globalChannelIndex)
+            {
+                return ch.name;
+            }
+        }
+    }
+    return "CH" + std::to_string(globalChannelIndex + 1);
+}
+
+void LfpLatencyProcessor::updateMultiChannelConsistencyLocked(SpikeGroup &curSpikeGroup,
+                                                              int primaryGlobalChannel,
+                                                              int primaryLatency,
+                                                              int crossHalfWindow,
+                                                              double sweepSr,
+                                                              int monCount)
+{
+    if (monCount <= 0)
+    {
+        return;
+    }
+
+    const double safeSr = (std::isfinite(sweepSr) && sweepSr > 0.0) ? sweepSr : 30000.0;
+    const int hw = std::max(1, crossHalfWindow);
+    const int cWinStart = std::clamp(primaryLatency - hw, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+    const int cWinEnd = std::clamp(primaryLatency + hw, cWinStart + 1, DATA_CACHE_SIZE_SAMPLES);
+    const double uniformStdSamples = std::max(1.0, static_cast<double>(hw) / std::sqrt(3.0));
+
+    float primaryMeanPeak = 0.0f;
+
+    for (int c = 0; c < monCount; ++c)
+    {
+        const auto &monCh = monitoredChannels[static_cast<size_t>(c)];
+        const float *chAbsPtr = multiChannelSweepAbs.data() + static_cast<size_t>(c) * DATA_CACHE_SIZE_SAMPLES;
+        auto maxIt = std::max_element(chAbsPtr + cWinStart, chAbsPtr + cWinEnd);
+        const float chPeak = *maxIt;
+        const int chPeakSample = static_cast<int>(maxIt - chAbsPtr);
+        const int lagSamples = chPeakSample - primaryLatency;
+
+        auto &hist = curSpikeGroup.channelHitHistory[monCh.globalIndex];
+        hist.push_back({chPeak, lagSamples});
+        while (hist.size() > SpikeGroup::kMultiChannelHistoryWindow)
+        {
+            hist.pop_front();
+        }
+
+        const int count = static_cast<int>(hist.size());
+        double peakSum = 0.0;
+        double lagSum = 0.0;
+        for (const auto &obs : hist)
+        {
+            peakSum += static_cast<double>(obs.peakUv);
+            lagSum += static_cast<double>(obs.relativeLagSamples);
+        }
+        const double meanPeak = (count > 0) ? (peakSum / static_cast<double>(count)) : 0.0;
+        const double meanLag = (count > 0) ? (lagSum / static_cast<double>(count)) : 0.0;
+
+        double varSum = 0.0;
+        for (const auto &obs : hist)
+        {
+            const double diff = static_cast<double>(obs.relativeLagSamples) - meanLag;
+            varSum += diff * diff;
+        }
+        const double lagStdSamples = (count > 1) ? std::sqrt(varSum / static_cast<double>(count)) : 0.0;
+        const float consistencyScore = (count >= 2)
+                                           ? std::clamp(static_cast<float>(1.0 - lagStdSamples / uniformStdSamples), 0.0f, 1.0f)
+                                           : (monCh.globalIndex == primaryGlobalChannel ? 1.0f : 0.0f);
+
+        ChannelPeakSummary summary;
+        summary.globalChannelIndex = monCh.globalIndex;
+        summary.localChannelIndex = monCh.localIndex;
+        summary.channelName = monCh.name;
+        summary.lastPeakUv = chPeak;
+        summary.meanPeakUv = static_cast<float>(meanPeak);
+        summary.meanLagMs = static_cast<float>((meanLag * 1000.0) / safeSr);
+        summary.lagStdMs = static_cast<float>((lagStdSamples * 1000.0) / safeSr);
+        summary.consistencyScore = consistencyScore;
+        summary.hitCount = count;
+        summary.isPrimary = (monCh.globalIndex == primaryGlobalChannel);
+        summary.isConsistent = false;
+
+        if (summary.isPrimary)
+        {
+            primaryMeanPeak = summary.meanPeakUv;
+        }
+        curSpikeGroup.channelStats[monCh.globalIndex] = std::move(summary);
+    }
+
+    const float ampFloor = std::max(3.0f, std::min(curSpikeGroup.templateSpike.threshold * 0.35f, primaryMeanPeak * 0.20f));
+    int consistentCount = 0;
+    for (int c = 0; c < monCount; ++c)
+    {
+        const int gIdx = monitoredChannels[static_cast<size_t>(c)].globalIndex;
+        auto it = curSpikeGroup.channelStats.find(gIdx);
+        if (it == curSpikeGroup.channelStats.end())
+        {
+            continue;
+        }
+        auto &st = it->second;
+        if (st.isPrimary)
+        {
+            st.isConsistent = true;
+        }
+        else if (st.hitCount >= SpikeGroup::kMinHitsForConsistency &&
+                 st.meanPeakUv >= ampFloor &&
+                 st.consistencyScore >= 0.65f &&
+                 st.lagStdMs <= 0.85f)
+        {
+            st.isConsistent = true;
+        }
+        else
+        {
+            st.isConsistent = false;
+        }
+        if (st.isConsistent)
+        {
+            ++consistentCount;
+        }
+    }
+    curSpikeGroup.consistentChannelCount = consistentCount;
+}
+
+MultiChannelUnitSnapshot LfpLatencyProcessor::getMultiChannelSnapshot(int fallbackCenterSample, int fallbackHalfWindow)
+{
+    MultiChannelUnitSnapshot snap;
+    snap.viewedChannel = dataChannel_idx.load(std::memory_order_relaxed);
+    snap.sampleRate = getActiveDataSampleRate();
+    snap.minHitsForConsistency = SpikeGroup::kMinHitsForConsistency;
+
+    const std::lock_guard<std::mutex> sgLock(spikeGroups_mutex);
+    const std::lock_guard<std::mutex> mcLock(monitoredChannels_mutex);
+
+    const int monCount = static_cast<int>(monitoredChannels.size());
+    if (monCount <= 0)
+    {
+        return snap;
+    }
+
+    int selectedIdx = -1;
+    for (size_t i = 0; i < spikeGroups.size(); ++i)
+    {
+        if (spikeGroups[i].isActive)
+        {
+            selectedIdx = static_cast<int>(i);
+            break;
+        }
+    }
+
+    snap.unitIndex = selectedIdx;
+    int centerSample = std::clamp(fallbackCenterSample, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+    int halfWindow = std::max(1, fallbackHalfWindow);
+
+    const SpikeGroup *selectedGroup = nullptr;
+    if (selectedIdx >= 0)
+    {
+        selectedGroup = &spikeGroups[static_cast<size_t>(selectedIdx)];
+        snap.primaryChannel = (selectedGroup->primaryChannel >= 0) ? selectedGroup->primaryChannel : snap.viewedChannel;
+        centerSample = std::clamp(selectedGroup->templateSpike.spikeSampleLatency, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+        halfWindow = std::max(1, selectedGroup->templateSpike.windowSize);
+    }
+
+    const int winStart = std::clamp(centerSample - halfWindow, 0, DATA_CACHE_SIZE_SAMPLES - 1);
+    const int winEnd = std::clamp(centerSample + halfWindow, winStart + 1, DATA_CACHE_SIZE_SAMPLES);
+    const bool hasSweepData = (currentTrack.load(std::memory_order_acquire) > 0);
+
+    snap.allChannels.reserve(static_cast<size_t>(monCount));
+    float maxPeakFound = -1.0f;
+    int maxPeakIdx = -1;
+
+    for (int c = 0; c < monCount; ++c)
+    {
+        const auto &monCh = monitoredChannels[static_cast<size_t>(c)];
+        ChannelPeakSummary item;
+        item.globalChannelIndex = monCh.globalIndex;
+        item.localChannelIndex = monCh.localIndex;
+        item.channelName = monCh.name;
+        item.isViewed = (monCh.globalIndex == snap.viewedChannel);
+        item.isPrimary = (selectedGroup != nullptr && monCh.globalIndex == snap.primaryChannel);
+
+        bool populatedFromStats = false;
+        if (selectedGroup != nullptr)
+        {
+            auto it = selectedGroup->channelStats.find(monCh.globalIndex);
+            if (it != selectedGroup->channelStats.end() && it->second.hitCount > 0)
+            {
+                item = it->second;
+                item.channelName = monCh.name;
+                item.isViewed = (monCh.globalIndex == snap.viewedChannel);
+                item.isPrimary = (monCh.globalIndex == snap.primaryChannel);
+                populatedFromStats = true;
+                snap.hitCount = std::max(snap.hitCount, item.hitCount);
+            }
+        }
+
+        if (!populatedFromStats && hasSweepData)
+        {
+            const float *chAbsPtr = multiChannelSweepAbs.data() + static_cast<size_t>(c) * DATA_CACHE_SIZE_SAMPLES;
+            const float peak = *std::max_element(chAbsPtr + winStart, chAbsPtr + winEnd);
+            item.lastPeakUv = peak;
+            item.meanPeakUv = peak;
+        }
+
+        const float rankVal = populatedFromStats ? item.meanPeakUv : item.lastPeakUv;
+        if (rankVal > maxPeakFound && rankVal > 0.0f)
+        {
+            maxPeakFound = rankVal;
+            maxPeakIdx = c;
+        }
+
+        snap.allChannels.push_back(std::move(item));
+    }
+
+    if (maxPeakIdx >= 0 && maxPeakIdx < static_cast<int>(snap.allChannels.size()))
+    {
+        snap.allChannels[static_cast<size_t>(maxPeakIdx)].isMaxPeak = true;
+    }
+
+    for (const auto &ch : snap.allChannels)
+    {
+        if (ch.isConsistent)
+        {
+            snap.consistentChannels.push_back(ch);
+        }
+    }
+
+    std::sort(snap.consistentChannels.begin(), snap.consistentChannels.end(), [](const ChannelPeakSummary &a, const ChannelPeakSummary &b)
+              {
+                  if (a.meanPeakUv != b.meanPeakUv)
+                      return a.meanPeakUv > b.meanPeakUv;
+                  return a.localChannelIndex < b.localChannelIndex;
+              });
+
+    return snap;
+}
+
 void LfpLatencyProcessor::setTrackingSpike(int i)
 {
     const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
@@ -799,6 +1231,7 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
         float threshold = 0.0f;
         uint16_t sortedId = 0;
         uint16_t streamId = 0;
+        int monitoredSlot = -1;
     };
 
     std::vector<PendingDetection> pendingDetections;
@@ -813,8 +1246,20 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
             return;
         }
 
+        std::unique_lock<std::mutex> mcLock(monitoredChannels_mutex, std::defer_lock);
+        if (forceLock)
+        {
+            mcLock.lock();
+        }
+        else if (!mcLock.try_lock())
+        {
+            return;
+        }
+
+        const int monCount = static_cast<int>(monitoredChannels.size());
+        const int activeDataCh = dataChannel_idx.load(std::memory_order_relaxed);
         const uint32_t trackSlot = ct % DATA_CACHE_SIZE_TRACKS;
-        const float *trackPtr = dataCache.data() + static_cast<size_t>(trackSlot) * DATA_CACHE_SIZE_SAMPLES;
+        const float *defaultTrackPtr = dataCache.data() + static_cast<size_t>(trackSlot) * DATA_CACHE_SIZE_SAMPLES;
         const int64_t trigSampleNum = dataCacheTimestamps[trackSlot];
         const double trigTsSec = dataCacheTriggerTimestampsSec[trackSlot];
         const double rawSweepSr = dataCacheSampleRates[trackSlot];
@@ -833,15 +1278,23 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
             auto &templateSpike = curSpikeGroup.templateSpike;
 
             const int windowSize = std::max(1, templateSpike.windowSize);
+            const int crossHalfWindow = std::max(windowSize, std::max(30, static_cast<int>(std::lround(sweepSr * 0.003))));
             const int latency = std::clamp(templateSpike.spikeSampleLatency, 0, DATA_CACHE_SIZE_SAMPLES - 1);
             const int winStart = std::max(0, latency - windowSize);
             const int winEnd = std::min(DATA_CACHE_SIZE_SAMPLES, latency + windowSize);
+            const int evalEnd = forceLock ? winEnd : std::min(DATA_CACHE_SIZE_SAMPLES, latency + crossHalfWindow);
 
-            if (winStart >= winEnd || currentSample < winEnd || curSpikeGroup.lastEvaluatedTrack == ct)
+            if (winStart >= winEnd || currentSample < evalEnd || curSpikeGroup.lastEvaluatedTrack == ct)
             {
                 continue;
             }
             curSpikeGroup.lastEvaluatedTrack = ct;
+
+            const int primaryCh = (curSpikeGroup.primaryChannel >= 0) ? curSpikeGroup.primaryChannel : activeDataCh;
+            const int primarySlot = findMonitoredSlotLocked(primaryCh);
+            const float *trackPtr = (primarySlot >= 0)
+                                        ? (multiChannelSweepAbs.data() + static_cast<size_t>(primarySlot) * DATA_CACHE_SIZE_SAMPLES)
+                                        : defaultTrackPtr;
 
             bool spikeDetected = false;
             auto maxValInWindow = std::max_element(trackPtr + winStart, trackPtr + winEnd);
@@ -857,6 +1310,7 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
                 newSpike.spikeSampleNumber = trigSampleNum + newSpike.spikeSampleLatency;
                 newSpike.sampleRate = sweepSr;
                 newSpike.streamId = sweepStreamId;
+                newSpike.primaryChannel = primaryCh;
                 newSpike.triggerTimestamp = trigTsSec;
                 newSpike.trackIndex = static_cast<int>(ct);
 
@@ -879,9 +1333,23 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
                 }
 
                 curSpikeGroup.spikeHistory.push_back(newSpike);
-                curSpikeGroup.pushWaveform(currentSweepSigned.data(), DATA_CACHE_SIZE_SAMPLES, newSpike.spikeSampleLatency, sweepSr, ct);
+                const float *unitSignedSweep = (primarySlot >= 0 && primarySlot < MAX_MONITORED_CHANNELS)
+                                                   ? (multiChannelSweepSigned.data() + static_cast<size_t>(primarySlot) * DATA_CACHE_SIZE_SAMPLES)
+                                                   : currentSweepSigned.data();
+                curSpikeGroup.pushWaveform(unitSignedSweep, DATA_CACHE_SIZE_SAMPLES, newSpike.spikeSampleLatency, sweepSr, ct);
                 templateSpike.spikeSampleLatency = newSpike.spikeSampleLatency;
+                templateSpike.primaryChannel = primaryCh;
                 spikeDetected = true;
+
+                if (monCount > 0)
+                {
+                    updateMultiChannelConsistencyLocked(curSpikeGroup,
+                                                        primaryCh,
+                                                        newSpike.spikeSampleLatency,
+                                                        crossHalfWindow,
+                                                        sweepSr,
+                                                        monCount);
+                }
 
                 const double jsonThresh = std::isfinite(newSpike.threshold) ? static_cast<double>(newSpike.threshold) : 0.0;
                 const double jsonStimV = std::isfinite(newSpike.stimulusVoltage) ? static_cast<double>(newSpike.stimulusVoltage) : 0.0;
@@ -904,6 +1372,7 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
                          << ",\"triggerTimestamp\":" << jsonTrigTs
                          << ",\"sampleRate\":" << jsonSr
                          << ",\"streamId\":" << newSpike.streamId
+                         << ",\"primaryChannel\":" << newSpike.primaryChannel
                          << ",\"trackIndex\":" << newSpike.trackIndex
                          << ",\"spikeGroup\":" << i
                          << "}";
@@ -916,6 +1385,7 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
                 det.threshold = static_cast<float>(jsonThresh);
                 det.sortedId = static_cast<uint16_t>(std::min<size_t>(i + 1, 65535));
                 det.streamId = sweepStreamId;
+                det.monitoredSlot = primarySlot;
                 pendingDetections.push_back(std::move(det));
             }
 
@@ -967,12 +1437,15 @@ void LfpLatencyProcessor::trackSpikes(uint32_t ct,
                 Spike::Buffer spikeBuf(sc);
                 const int preSamples = static_cast<int>(sc->getPrePeakSamples());
                 const int totalSamples = static_cast<int>(sc->getTotalSamples());
+                const float *signedSource = (det.monitoredSlot >= 0 && det.monitoredSlot < MAX_MONITORED_CHANNELS)
+                                                ? (multiChannelSweepSigned.data() + static_cast<size_t>(det.monitoredSlot) * DATA_CACHE_SIZE_SAMPLES)
+                                                : currentSweepSigned.data();
 
                 for (int s = 0; s < totalSamples; ++s)
                 {
                     const int sweepSample = det.spikeSampleLatency - preSamples + s;
                     const float val = (sweepSample >= 0 && sweepSample < DATA_CACHE_SIZE_SAMPLES)
-                                          ? currentSweepSigned[static_cast<size_t>(sweepSample)]
+                                          ? signedSource[static_cast<size_t>(sweepSample)]
                                           : 0.0f;
                     spikeBuf.set(0, s, val);
                 }
@@ -1107,6 +1580,29 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
         return;
     }
 
+    std::array<const float *, MAX_MONITORED_CHANNELS> monBufPtrs{};
+    int monCount = 0;
+    {
+        std::unique_lock<std::mutex> mcLock(monitoredChannels_mutex, std::try_to_lock);
+        if (mcLock.owns_lock())
+        {
+            if (monitoredStreamId != dataStreamId || monitoredChannels.empty())
+            {
+                rebuildMonitoredChannelsLocked(dataStreamId);
+            }
+            const int available = static_cast<int>(monitoredChannels.size());
+            for (int c = 0; c < available && c < MAX_MONITORED_CHANNELS; ++c)
+            {
+                const int gIdx = monitoredChannels[static_cast<size_t>(c)].globalIndex;
+                if (gIdx >= 0 && gIdx < numChannels)
+                {
+                    monBufPtrs[static_cast<size_t>(c)] = buffer.getReadPointer(gIdx);
+                }
+            }
+            monCount = std::min(available, MAX_MONITORED_CHANNELS);
+        }
+    }
+
     const int refractorySamples = std::max(1, static_cast<int>(std::llround(dataSr * static_cast<double>(triggerRefractoryMs.load(std::memory_order_relaxed)) / 1000.0)));
     const float stimThresh = stimulus_threshold.load(std::memory_order_relaxed);
     const float *bufPtr = buffer.getReadPointer(dataIdx);
@@ -1234,6 +1730,11 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
                         DATA_CACHE_SIZE_SAMPLES,
                         0.0f);
             std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
+            if (monCount > 0)
+            {
+                std::fill_n(multiChannelSweepAbs.begin(), static_cast<size_t>(monCount) * DATA_CACHE_SIZE_SAMPLES, 0.0f);
+                std::fill_n(multiChannelSweepSigned.begin(), static_cast<size_t>(monCount) * DATA_CACHE_SIZE_SAMPLES, 0.0f);
+            }
 
             const int64_t trigSampleNum = dataBlockStartSample + n;
             double trigTsSec = -1.0;
@@ -1274,6 +1775,16 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
                 const size_t idx = static_cast<size_t>(offset);
                 dataCache[static_cast<size_t>(slot) * DATA_CACHE_SIZE_SAMPLES + idx] = std::abs(data);
                 currentSweepSigned[idx] = data;
+                for (int c = 0; c < monCount; ++c)
+                {
+                    if (const float *chPtr = monBufPtrs[static_cast<size_t>(c)])
+                    {
+                        const float v = chPtr[n];
+                        const size_t chOff = static_cast<size_t>(c) * DATA_CACHE_SIZE_SAMPLES + idx;
+                        multiChannelSweepSigned[chOff] = v;
+                        multiChannelSweepAbs[chOff] = std::abs(v);
+                    }
+                }
                 if (static_cast<int>(offset) + 1 > currentSample)
                 {
                     currentSample = static_cast<int>(offset) + 1;

@@ -70,7 +70,53 @@
 // for debug
 #define SEARCH_BOX_WIDTH 3
 
+// Maximum number of channels monitored simultaneously for multi-channel peak & timing consistency
+#define MAX_MONITORED_CHANNELS 32
+
 class ppController;
+
+struct MonitoredChannelInfo
+{
+    int globalIndex = -1;
+    int localIndex = -1;
+    std::string name;
+};
+
+struct ChannelHitObservation
+{
+    float peakUv = 0.0f;
+    int relativeLagSamples = 0; // peakSample_ch - peakSample_primary
+};
+
+struct ChannelPeakSummary
+{
+    int globalChannelIndex = -1;
+    int localChannelIndex = -1;
+    std::string channelName;
+    float lastPeakUv = 0.0f;
+    float meanPeakUv = 0.0f;
+    float meanLagMs = 0.0f;
+    float lagStdMs = 0.0f;
+    float consistencyScore = 0.0f; // 0..1 (1 = rock-solid timing consistency across firings)
+    int hitCount = 0;
+    bool isPrimary = false;
+    bool isViewed = false;
+    bool isMaxPeak = false;
+    bool isConsistent = false;
+};
+
+struct MultiChannelUnitSnapshot
+{
+    int unitIndex = -1;
+    int primaryChannel = -1;
+    int viewedChannel = -1;
+    int hitCount = 0;
+    int minHitsForConsistency = 3;
+    double sampleRate = 30000.0;
+    std::vector<ChannelPeakSummary> allChannels;
+    std::vector<ChannelPeakSummary> consistentChannels;
+};
+
 struct SpikeInfo
 {
     int64_t spikeSampleNumber = 0;   // exact recording sample number of the spike on dataStream
@@ -79,6 +125,7 @@ struct SpikeInfo
     double triggerTimestamp = -1.0;  // Open Ephys timestamp in seconds of the trigger
     double sampleRate = 30000.0;     // sample rate (Hz) of dataStream for this sweep
     uint16_t streamId = 0;           // Open Ephys DataStream ID of the data channel
+    int primaryChannel = -1;         // global continuous channel index used for tracking this unit
     int spikeSampleLatency = 0;      // the spike time relative to the stimulus (samples)
     float spikePeakValue = 0.0f;     // the peak value (uV)
     int windowSize = 30;             // half window size (samples) used to identify spike
@@ -142,6 +189,8 @@ public:
     static constexpr int kUnitWaveformPreSamples = 45;
     static constexpr int kUnitWaveformPostSamples = 75;
     static constexpr int kUnitWaveformLength = kUnitWaveformPreSamples + kUnitWaveformPostSamples;
+    static constexpr size_t kMultiChannelHistoryWindow = 16;
+    static constexpr int kMinHitsForConsistency = 3;
 
     SpikeGroup() : spikeHistory(), recentHistory(), templateSpike(), isTracking(false), isActive(false)
     {
@@ -182,6 +231,10 @@ public:
     std::vector<SpikeInfo> spikeHistory;
     std::deque<RecentTrial> recentHistory;
     SpikeInfo templateSpike;            // the information used to determine the spike
+    int primaryChannel = -1;            // maximal electrode used for latency tracking (-1 = active data channel)
+    std::unordered_map<int, std::deque<ChannelHitObservation>> channelHitHistory;
+    std::unordered_map<int, ChannelPeakSummary> channelStats;
+    int consistentChannelCount = 0;
     bool isTracking;                    // is the stimulus volt being tracked?
     bool isActive;                      // is this spike currently active
     float stimulusVoltage50pct = -1.0f; // the last known 50pct firing voltage
@@ -198,6 +251,9 @@ public:
 struct SpikeGroupSnapshot
 {
     SpikeInfo templateSpike{};
+    int primaryChannel = -1;
+    std::string primaryChannelName;
+    int consistentChannelCount = 0;
     bool isTracking = false;
     bool isActive = false;
     float stimulusVoltage50pct = -1.0f;
@@ -366,6 +422,12 @@ public:
     void setSelectedSpikeLocation(int loc);
     void setSelectedSpikeThreshold(float val);
     void setSelectedSpikeWindow(int window);
+    void setSelectedSpikePrimaryChannel(int globalChannelIndex);
+    void setSpikeGroupPrimaryChannel(int groupIndex, int globalChannelIndex);
+
+    int getMonitoredChannelCount() const;
+    std::string getChannelShortName(int globalChannelIndex) const;
+    MultiChannelUnitSnapshot getMultiChannelSnapshot(int fallbackCenterSample, int fallbackHalfWindow);
 
     int getTrackingSpike();
     void setTrackingSpike(int i);
@@ -402,6 +464,14 @@ private:
     void trackSpikes(uint32_t ct, uint16_t dataStreamId, int64_t dataBlockStartSample, double dataBlockStartTs, double dataSr, bool forceLock); // updates the currently tracked spike group
     void emitUnitTextEvent(const std::string &jsonMsg, int64_t spikeSampleNumber, int64_t dataBlockStartSample, double dataSr);
     void trackThreshold();
+    void rebuildMonitoredChannelsLocked(uint16_t preferredStreamId);
+    int findMonitoredSlotLocked(int globalChannelIndex) const;
+    void updateMultiChannelConsistencyLocked(SpikeGroup &curSpikeGroup,
+                                             int primaryGlobalChannel,
+                                             int primaryLatency,
+                                             int crossHalfWindow,
+                                             double sweepSr,
+                                             int monCount);
 
     std::vector<SpikeGroup> spikeGroups; // The groups of spikes that have been traced
     mutable std::mutex spikeGroups_mutex;
@@ -415,6 +485,14 @@ private:
     std::vector<uint16_t> dataCacheStreamIds;
     bool sweepActive = false;
     int spikeLocation[DATA_CACHE_SIZE_TRACKS] = {};
+
+    // Multi-channel latest-sweep cache (up to MAX_MONITORED_CHANNELS = 32 channels on active stream)
+    mutable std::mutex monitoredChannels_mutex;
+    std::vector<MonitoredChannelInfo> monitoredChannels;
+    std::atomic<int> numMonitoredChannels{0};
+    uint16_t monitoredStreamId = 0;
+    std::vector<float> multiChannelSweepAbs;
+    std::vector<float> multiChannelSweepSigned;
 
     std::atomic<bool> eventReceived{false};
     int refractorySamplesRemaining = 0;
