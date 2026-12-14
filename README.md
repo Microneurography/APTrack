@@ -1,249 +1,260 @@
-# APTrack - latency tracking plugin for open-ephys
+# APTrack
 
-This plugin extends the functionality of the [Open Ephys GUI](https://github.com/open-ephys/plugin-GUI) to support experiments in microneurography, and track constant latency evoked responses.
-
-## Resources
-
-The Open Ephys team is moving their documentation from [atlassian](https://open-ephys.atlassian.net/wiki/spaces/OEW/pages/491527/Open+Ephys+GUI) to [GitHub](https://open-ephys.github.io/gui-docs/User-Manual/Installing-the-GUI.html), however this has not yet been completed so I would suggest referring to the atlassian documentation for now.
-
-### Getting Started with Open-Ephys and LfpLatency Plugin
-#### Step 1: Compiling Open-Ephys
-**Pre-requisities: cmake, git, (git bash for Windows), (Virtual Studio 2019 for Windows)**
-We recommend compiling on Windows.
-
-	1. Go to a place in your local directory. For ease of communication, this directory will be called ~/home
-	2. Open a terminal in ~/home, type git clone https://github.com/open-ephys/plugin-GUI.git
-##### For Windows Users:
-	3. Navigate to ~home/plugin-GUI/Build via command prompt
-	4. Enter the following command: cmake -G "Visual Studio 16 2019" -A x64 ..
-	5. In Visual Studio, select the open-ephys.sln file from the Build folder.
-	6. Optional: From the Build menu, select Configuration Manager, then select Release
-	7. Select Build/Build Solution (or press F6) to build the GUI from source or hit the Debug/Release button to build and run. 
-	
-***N.B. The Release version runs significantly better than debug, but will take longer.***
-
-##### For Mac Users:
-	3. Navigate to ~home/plugin-GUI/Build via command prompt
-	4. Enter the following command: cmake -G "Xcode" ..
-	5. In Xcode, select the open-ephys code project file.
-	6. Set the active scheme to install
-	7. Build the current scheme by pressing the play button
-
-##### For Linux Users:
-	3. Install the Linux dependencies by running sudo ./install_linux_dependencies.sh in the Resources/Scripts folder.
-	4. From the same directory, enter: sudo cp 40-open-ephys.rules /etc/udev/rules.d
-	5. Enter: sudo service udev restart on Ubuntu/Debian or sudo udevadm control --reload-rules on Fedora/CentOS. These last two steps will allow your computer to communicate with the Open Ephys acquisition board.
-	6. Navigate to ~/home/plugin-GUI/Build via command prompt
-	7. Type cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release .. to create the build files.
-	8. Type make to build the main application. If this fails, you are probably missing dependencies (see above, and please let us know if any dependencies are missing from the instructions). 
-
-If the above steps are successful, there will be a compiled binary at Build/Debug/open-ephys
-
-#### Step 2: Building the Microneurography Plugin
-	1. Return to ~/home
-	2. Clone the plugin github here
-
-**If you chose debug above, you must continue with debug with the plugin.**
-##### For Windows Users:
-	3. Repeat all previous Windows steps for the GUI, except now for the plugin. Except this time, choose the install option on the right hand side:
-	Copy all files from ~home/OE-plugin-latency-tracker/Build/Release and paste into ~home/plugin-GUI/Build/Release/plugins
+**APTrack** is a real-time action potential latency and threshold tracking plugin for the [Open Ephys GUI](https://open-ephys.org/gui) (v1.1.0 / Plugin API v10), designed for microneurography experiments and tracking evoked neural responses (such as C- and Aδ-fiber activity-dependent slowing).
 
 <p align="center">
-    <img src="./Resources/vsinstall.png" alt="virtual_studio.png" title="Choose the INSTALL option">
+  <img src="Resources/aptrack_overview.png" alt="APTrack running inside Open Ephys GUI v1.1.0 tracking three nerve fiber units in Inferno + Thresh mode" width="100%">
 </p>
 
-##### For Linux users
-	3. Repeat steps 6, 7 and 8 for the plugin.
-	4. Copy all files from ~home/OE-plugin-latency-tracker/Build/Release and paste into ~home/plugin-GUI/Build/Release/plugins
+---
 
-##### For Mac users
-	3. Repeat steps 3, 4, 5, 6, and 7 for the plugin
-	4. Copy all files from ~home/OE-plugin-latency-tracker/Build/Release and paste into ~home/plugin-GUI/Build/Release/plugins
+## Key Features
+
+- **Real-Time Evoked-Response Spectrogram & Waterfall Display** — Rolling 60-sweep latency heatmap (or 30-sweep **Waterfall Lines** trace view) with calibrated millisecond Y-axis, sweep-age X-axis, live µV colorbar with detection-threshold marker, 8 colormaps, one-click **Auto** contrast, and **Reset** view.
+- **Direct Plot Interactions** — Click or drag on the plot to position the search window, drag bracket handles to resize the search half-width, double-click anywhere to add a new tracked unit, scroll to pan latency, `Ctrl`/`Cmd` + scroll for cursor-anchored zoom, and hover for a live crosshair HUD (`ms | Sweep -N | Peak uV`).
+- **Multi-Unit Latency Tracking** — Track multiple nerve fibers simultaneously with color-coded latency trajectories, automatic latency following across sweeps, rolling 10-trial hit probability (`Hit %`), and real-time `SPIKE HIT` / `MISS` / `Idle` feedback.
+- **Closed-Loop Stimulus Threshold Tracking (`Track V`)** — Automatically steps stimulus voltage down on hits and up on misses using configurable increase/decrease rates to converge on and report each unit's 50% firing threshold (`50% Thresh`), protected by a >4.0 V safety confirmation prompt.
+- **PulsePal & uStepper Protocol Control** — Load multi-step CSV stimulus playlists (duration, voltage, rate, comments) with live step/total countdowns, pause steps (`rate = 0`), automatic Open Ephys message logging, and on-demand hardware reconnection.
+- **Timestamp-Aligned Outputs & CSV Export** — Emits sample-accurate native Open Ephys `Spike` events (with signed waveforms and per-unit `sortedId`), structured JSON `TextEvent` messages to the MessageCenter, and one-click **Export CSV** of the full tracked spike history.
+- **Session Persistence** — Automatically saves visualizer settings to `LastLfpLatencyPluginComponents.cfg` and offers to restore them on launch.
+
+---
+
+## Visualization Modes
+
+APTrack provides 8 display styles selectable from the spectrogram toolbar or the **Options** menu:
+
+| Mode | Description |
+| :--- | :--- |
+| **WHOT** | Dark grayscale background with green (above detection threshold) and red (above high threshold) highlights |
+| **BHOT** | Light grayscale background with green and red threshold highlights |
+| **Gray (Dark)** / **Gray (Light)** | Linear grayscale without threshold color overrides |
+| **Waterfall Lines** | 30-sweep vertical trace waterfall with red threshold crossings and overlaid spike trajectories |
+| **Viridis** / **Inferno** | Perceptually uniform continuous colormaps |
+| **Inferno + Thresh** | Inferno colormap with cyan (above detection threshold) and red (above high threshold) highlights |
 
 <p align="center">
-	<img src="./Resources/macinstall.png" alt="mac_xcode.png" title="Set the SCHEME">
-</p>
-
-##### To use Github Actions
-	1. Click on Actions in this repo
-	2. On the left side, you should see several workflows. 
-      	1. To see it compiles on Ubuntu 20.04: Click on "Build LfpLatency", which will compile the plugin (approximate runtime 1.5 min).
-      	2. To see it compiles on MacOs 10.15: Click on"Build plugin-gui macos", which will compile the plugin-gui first and then the plugin (approximate runtime 5 min).
-	3. Click run workflow, and choose which branch you want to compile
-	4. Click the green button, "Run workflow"
-	5. After a few seocnds, the workflow should be in progress. You can click it to see details
-	6. Output information is provided on compile success/failure
-
-<p align="center">
-	<img src="./Resources/action1.png" alt="github actions.png" title="Actions steps 1 through 4">
+  <img src="Resources/aptrack_whot.png" alt="APTrack visualizer in WHOT colormap mode" width="100%">
+  <br>
+  <em>APTrack dark UI in <b>WHOT</b> mode tracking three fibers simultaneously, with Unit #2 selected and voltage-tracked (<code>V</code> badge).</em>
 </p>
 
 <p align="center">
-	<img src="./Resources/action2.png" alt="workflow.png" title="Action step 5">
+  <img src="Resources/aptrack_waterfall.png" alt="APTrack Waterfall Lines trace mode" width="85%">
+  <br>
+  <em><b>Waterfall Lines</b> mode displaying 30 sweeps of raw traces alongside overlaid latency trajectories.</em>
 </p>
+
+---
+
+## Installation
+
+### Option 1: Prebuilt Binaries (Recommended)
+
+Prebuilt binaries for **Open Ephys GUI v1.1.0 (Plugin API v10)** are published on the [GitHub Releases](https://github.com/Microneurography/APTrack/releases) page for Windows, Linux, and macOS:
+
+1. Install [Open Ephys GUI v1.1.0](https://github.com/open-ephys/plugin-GUI/releases/tag/v1.1.0).
+2. Download the APTrack release asset for your platform and copy it into the Open Ephys plugins folder:
+   - **Windows**: Copy `*.dll` into `<open-ephys>/plugins/`
+   - **Linux**: Copy `*.so` into `<open-ephys>/plugins/`
+   - **macOS**: Extract `OE-plugin-latency-tracker.bundle.tar.gz` into `~/Library/Application Support/open-ephys/plugins-api10/`
+
+### Option 2: Quick Start in Open Ephys GUI
+
+1. Launch **Open Ephys GUI**. **APTrack** appears under **SINKS** in the left Processors list.
+2. Add a data source (e.g., Acquisition Board or File Reader) and drag **APTrack** onto the signal chain.
+3. Click the **Tab** button (`>`) on the APTrack processor header to open the visualizer.
+4. If a previous configuration exists (`LastLfpLatencyPluginComponents.cfg`), choose whether to restore it.
+5. If no PulsePal is connected (e.g., offline replay with File Reader), click **Continue without PulsePal**.
+6. Click **Options** (top right) to assign your **Data Channel**, **Trigger Channel**, and **Trigger Threshold**, then start acquisition.
+
+---
+
+## Feature Guide
+
+### Spectrogram Toolbar & Controls
+
+- **Status Bar (top left)**: Trigger indicator LED (flashes green on each detected stimulus), current **Sweep #**, and a live **`SPIKE HIT` / `MISS` / `Idle`** pill for the active or voltage-tracked unit.
+- **Display Tools (top right)**: Colormap selector, **Auto** contrast (automatically fits `Low`, `Det`, and `High` µV thresholds and scale preset to the visible signal), and **Reset** (restores default `0 ms` start latency and window span).
+- **Time Window Sliders (bottom left)**:
+  - **Start Latency (ms)**: Offset from the stimulus trigger where the spectrogram bottom begins.
+  - **Window Span (ms)**: Total vertical latency range displayed in the spectrogram.
+  - **Search Window (ms)**: Half-width around the target latency used when detecting/following a spike.
+- **Image Threshold & Range (bottom middle)**:
+  - 3-handle slider and editable numeric inputs for **Low µV** (black floor), **Det µV** (spike detection threshold, synced with the selected unit), and **High µV** (saturation ceiling).
+  - **Range** presets: `0-10 uV`, `0-100 uV`, `0-500 uV`, and `0-1000 uV`.
+
+### Direct Plot Interactions
+
+| Action | Effect |
+| :--- | :--- |
+| **Hover** | Shows crosshair and live HUD (`latency ms \| Sweep -N \| Peak uV`) |
+| **Click / Drag** | Moves the active search bracket (and selected unit latency) |
+| **Drag top/bottom bracket handles** | Resizes the search window half-width directly on the plot |
+| **Double-click** | Adds a new tracked spike group at the clicked latency |
+| **Click an inactive unit bracket** | Selects that spike group |
+| **Mouse wheel** | Pans start latency up/down |
+| **`Ctrl` / `Cmd` + Mouse wheel** | Cursor-anchored vertical zoom (adjusts window span & start latency) |
+| **`Shift` + Drag** (or Middle / Right-drag) | Pans the latency viewport vertically |
+
+### Options Popover
 
 <p align="center">
-	<img src="./Resources/action3.png" alt="completed.png" title="Action step 6">
+  <img src="Resources/aptrack_options.png" alt="APTrack Options popover showing channel selection, ROI readout, and trigger threshold" width="320">
 </p>
 
-### To use the Docker
-We aim to get a easier deployment solution through Docker, but for now it's only used in GitHub Actions to check if a branch compiles
-The image can compile the plugin, but cannot run the plugin-GUI due to audio device issues
+Click **Options** in the top-right panel to configure:
 
-### Walkthrough
-You should now find an executable called open-ephys in ~home/GUI-plugin/Build/Release (Or debug if you chose that option.)
-When launched, you should see LfpLatency in the list of sinks, in the Processors panel on the left.
-<p align="center">
-    <img src="./Resources/listofsinks.png" alt="LfpLatency.png" title="Here is where you can find the plugin in the GUI">
-</p>
+- **Color Style Combination**: Synced with the spectrogram toolbar colormap selector.
+- **Extended Scale**: Toggles between `0-10 uV` (useful for low-amplitude/replayed signals) and `0-100 uV` ranges.
+- **Trigger Channel & Data Channel**: Selects the input channels for stimulus trigger detection and neural data (supports cross-stream trigger/data timestamp alignment).
+- **ROI Spike Location & Value**: Displays the current search-window latency (ms) and peak amplitude (µV).
+- **Trigger Threshold**: Voltage threshold (default `2.5`) used to detect stimulus trigger pulses on the trigger channel (with a 200 ms refractory period).
 
-Drag it to the signal chain on the bottom of the screen.
-Then press the left tab button, this will launch it into the GUI:
-<p align="center">
-    <img src="./Resources/tabbutton.png" alt="Tab Button.png" title="The button you need to press to launch the plugin">
-</p>
+### Multi-Spike & Threshold Tracking
 
-A prompt will display, which allows you to load in a previously used configuration. The file this configuration is stored in is **LastLfpLatencyPluginComponents**
+The table beneath the spectrogram manages all tracked units:
 
-<p align="center">
-	<img src="./Resources/loadconfig.png" alt="lc.png" title="Load Config Option">
-</p>
+| Column | Description |
+| :--- | :--- |
+| **#** | Color-coded unit index (matches the trajectory line and right-edge bracket) |
+| **Latency** | Current tracked latency in milliseconds (auto-updates on each hit) |
+| **Hit %** | Firing probability over the last 10 sweeps, e.g., `80% (8/10)` |
+| **Det. (uV)** | Detection threshold (µV) for that unit |
+| **Select** | Makes this unit active for editing latency, search width, and detection threshold |
+| **Track V** | Enables closed-loop stimulus voltage tracking for this unit (adds a `V` badge on the plot) |
+| **50% Thresh** | Estimated stimulus voltage (V) at 50% firing probability over the rolling 10-trial window |
+| **Del (`X`)** | Removes the spike group from the table |
 
-This plugin is intened for use alongside the Pulse Pal. However, it can be used without. If not detected, a prompt will display upon starting the plugin, as shown here:
-<p align="center">
-    <img src="./Resources/pulsepalwarning.png" alt="ppw.png" title="Pulse Pal Warning">
-</p>
-If not using a Pulse Pal, or using legacy data, please click "Continue without PulsePal"
+- **Add a unit**: Double-click on the spectrogram at a fiber's latency, or position the search bracket and click **`+ Add Spike`**.
+- **Closed-loop threshold tracking (`Track V`)**: When enabled on a unit, APTrack decreases the PulsePal stimulus voltage by the **Decrease Rate** after each hit and increases it by the **Increase Rate** after each miss (configured in the right-hand stimulus panel). When the unit hits 5/10 trials in the rolling window, the mean stimulus voltage is recorded as **50% Thresh**.
+- **High-voltage safety guard**: Setting **Stimulus Voltage** above **4.0 V** (range `0–10 V`, bounded by `Stimulus Voltage Min` and `Max`) prompts for explicit confirmation before applying the voltage.
 
-Visualiser for the plugin:
-<p align="center">
-    <img src="./Resources/mainui.png" alt="ui.png" title="UI">
-</p>
+### PulsePal / uStepper Integration
 
-> Trigger Threshold: If exceeded in the trigger channel, a new will be added.
+The controller card on the right panel drives stimulus paradigms via [PulsePal](https://sanworks.io/shop/viewproduct?productID=1102) (and supports uStepper reconnection):
 
-> Subsamples Per Window: Number of samples used per 'track' displayed on the plot. It can be thought of as an inverse 'zoom' scale - As the number of values plotted in a given space increases the figure zooms out.
+- **`F`**: Load a stimulus protocol CSV file (see [`Resources/example_playlist.csv`](Resources/example_playlist.csv)).
+- **`>` / `[ ]`**: Start or stop the loaded protocol; displays current step summary, total time left, step time left, and step comment.
+- **`Connect`**: Reconnects PulsePal / uStepper; the status LED turns green when connected.
 
-> Starting Sample: If exceeded by the by a sample, it will be stored as a new peak.
+Expected CSV playlist format:
 
-> Image Threshold Values: These are the limits for the colour scale on the plot, and the spike tracking algorithm.
+| Duration (s) | Voltage (V)\* | Rate (Hz) | Comment |
+| :---: | :---: | :---: | :--- |
+| `60` | `1` | `0.5` | first phase stimulation |
+| `60` | `1` | `1` | faster stimulation |
+| `10` | `1` | `0` | a 10s pause (`Rate = 0` aborts pulse trains) |
 
-There are two additional drop down tabs: Setup and Options
+*\*The `Voltage` column is parsed for compatibility/logging; active stimulation voltage is controlled from the APTrack Stimulus Voltage slider.*
 
-Options:
-<p align="center">
-	<img src="./Resources/options.png" alt="options.png" title="Options">
-</p>
+When a protocol step runs, it is logged to Open Ephys messages, and PulsePal outputs:
+- **Channel 1**: 0.5 ms square pulse at the APTrack stimulus voltage (delayed by 5 ms for relay switching).
+- **Channel 2**: 0.5 ms, 10 V trigger feedback pulse to the acquisition system (synchronized with Channel 1).
+- **Channel 3**: 10.5 ms, 10 V relay control pulse starting 5 ms before the stimulus pulse.
 
-> Trigger Channel and Data Channel: Used to set the corresponding channels on Pulse Pal and Recording Device.
+### Data Outputs & CSV Export
 
-> Colour Style Combination: Used to adjust the graphics displayed in the search window.
+APTrack records tracked spike detections in three synchronized ways:
 
-Setup:
-<p align="center">
-	<img src="./Resources/setup.png" alt="setup.png" title="Setup">
-</p>
+1. **Native Open Ephys Spike Events**: Creates a per-stream `SpikeChannel` and emits `Spike` objects with exact recording `spikeSampleNumber`, `spikeTimestamp`, signed waveform snippet, detection threshold, and `sortedId = spikeGroup + 1` (compatible with Open Ephys Record Node and Spike Viewer).
+2. **Open Ephys MessageCenter JSON Events**: Emits timestamp-aligned `TextEvent` JSON payloads containing `spikeSampleLatency`, `windowSize`, `threshold`, `stimulusVoltage`, `spikePeakValue`, `spikeSampleNumber`, `triggerSampleNumber`, `spikeTimestamp`, `triggerTimestamp`, `sampleRate`, `streamId`, `trackIndex`, and `spikeGroup`.
+3. **One-Click CSV Export (`Export CSV`)**: Saves all tracked detections with columns:
+   ```
+   spikeGroup,trackIndex,spikeSampleNumber,triggerSampleNumber,spikeTimestamp_s,triggerTimestamp_s,spikeSampleLatency_samples,spikeLatency_ms,spikePeakValue_uV,threshold_uV,stimulusVoltage_V,sampleRate_Hz,streamId
+   ```
 
-This is where the stimulus voltage and rates of spike tracking can be adjusted.
+---
 
-#### Spike Tracking  
-The plugin supports the tracking of multiple neuronal spikes, which are recorded in the table.
+## Keyboard Shortcuts
 
-<p align="center">
-	<img src="./Resources/table.png" alt="table.png" title="Table">
-</p>
+Click the spectrogram area to focus it, then use:
 
-The table above can be used to track multiple spikes/thresholds. Any found will be added to the table. They can be tracked and deleted from the table.
+| Key | Action |
+| :--- | :--- |
+| `F1` – `F4` | Select spike groups 1 – 4 |
+| `Esc` | Deselect active spike group |
+| `Left` / `Right` (or Numpad `4` / `6`) | Decrease / increase search bracket latency |
+| `Up` / `Down` (or Numpad `8` / `2`) | Increase / decrease start latency |
+| `+` / `-` (or Numpad `+` / `-`) | Increase / decrease window span (zoom out / in) |
+| `Page Up` / `Page Down` (or Numpad `9` / `3`) | Increase / decrease high image threshold |
+| `Home` / `End` (or Numpad `7` / `1`) | Increase / decrease low image threshold |
 
-#### To Track Spikes/Threshold
-	1. Select a Track Spike/Track Threshold button from the Table
-	2. This will change the search box colour to the assigned colour of the row. Use the slider to position it.
-	3. Once a spike is found, the search box will turn green, and an indicator at the bottom of the search box will display. The location of the spike, its firing probability, and/or stimulus threshold will be shown in the table.
-	4. The spike/threshold will be automatically selected, and the search box slider/ stimulus voltage will be adjusted. To deselect a spike/threshold, simply toggle the buttons in the table
-	5. To delete a spike/threshold, hold down its corresponding delete button in the table.
+---
 
-<p align = 'center'>
-	<img src="./Resources/spike_tracks.png" alt="spike_tracks.png" title="Spike Track">
-</p>
+## Building from Source
 
-<p align = 'center'>
-	<img src="./Resources/spike_found.png" alt="spike_found.png" title="Spike Found">
-</p>
+APTrack targets **Open Ephys GUI v1.1.0** (Plugin API v10, JUCE 8, C++17).
 
-<p float = 'left'>
-	<img src="./Resources/spike_track_window.png" alt="spike_track_window.png" title="Spike Track Window">
-</p>
+### Directory Layout
 
+Clone `open-ephys/plugin-GUI` (`v1.1.0`) alongside your plugins directory (or pass `-DGUI_BASE_DIR=/path/to/plugin-GUI` to CMake):
 
-#### Stimulus Voltage  
-
-By default, the Stimulus Voltage is set at 3, while the Maximum Stimulus Voltage is set to 10. If the Stimulus Voltage is increased past 4 volts, a warning prompt will appear, alerting the user.
-<p align="center">
-    <img src="./Resources/voltagewarning.png" alt="voltage warning.png" title="Voltage Warning">
-</p>
-
-### PulsePal integration
-
-The pulsepal controller allows for loading 'playlists' for stimulus paradigms. 
-First load the paradigm by pressing the `F` button (this will only be enabled if the pulsepal was detected at startup). Once loaded the playlist can be started with the `>` button.
-<p align="center">
-    <img src="./Resources/pulsepalcontroller.png" alt="pulespalcontroller.png" title="pulsepal">
-</p>
-
-The playlist file expected is a "csv" with the structure ([example](Resources/example_playlist.csv)) :
-
-| Duration (s) | Voltage (V)* | Rate (Hz) | Comment
-| -- | -- | -- |-- |
-| 60 | 1* | 0.5 | first phase stimulation
-| 60 | 1* | 1 | faster stimulation
-| 10 | 1* | 0 | a 10s pause
-
-\* "Voltage" is ignored by the plugin, but kept for future development. 
-
-If a recording is active, each event in the playlist is sent to the `all.messages` file.
-
-<p align="center">
-    <img src="./Resources/pulsepalcontroller2.png" alt="pulespalcontroller2.png" title="pulsepal 2">
-</p>
-
-When started the playlist will run until the playlist is complete, displaying the current step in the dialog box. It can also be stopped with the `[ ]` button. The playlist can be restarted by pressing the `>` again.
-
-The pulsepal will send:
-
-* Channel 1: a 0.0005s square output with the voltage set within the plugin. 
-* Channel 2: a 0.0005s square output with a constant 10V output
-* Channel 3: a 0.0105s square output with a constant 10V output offset by -0.005s
-	- This may be used to open a relay during stimulation
-
-## Key binds
-
-The following key binds can be used to adjust settings:
-
-| Key               | Binding                                                                |
-|--------------     |------------------------------------------------------------------------|
-| Up Arrow          | Increase Starting Sample Slider             |
-| Down Arrow        | Decrease Starting Sample Slider             |
-| Right Arrow       | Increase Search Box Location                |
-| Left Arrow        | Decrease Search Box Location                |
-| +                 | Increase Subsamples per Window Value        |
-| -                 | Decrease Subsamples per Window Value        |
-| Page Up           | Increase High Image Threshold               |
-| Page Down         | Decrease High Image Threshold               |
-| Home              | Increase Low Image Threshold                |
-| End               | Decrease Low Image Threshold                |
-| F1/F2/F3/F4		| Track Spikes 1 - 4						  |
-
-All these binds work on a number pad, except the function keys.
-
-## Development
-Please note, this plugin is still in development. Any suggestions/questions should be directed to the contributors
-
-## Copyright
-
+```bash
+mkdir open-ephys-workspace && cd open-ephys-workspace
+git clone --branch v1.1.0 https://github.com/open-ephys/plugin-GUI.git
+mkdir -p OEPlugins && cd OEPlugins
+git clone https://github.com/Microneurography/APTrack.git
 ```
+
+### Linux
+
+```bash
+# 1. Install Open Ephys GUI dependencies and configure plugin-GUI
+cd plugin-GUI/Resources/Scripts
+sudo bash ./install_linux_dependencies.sh
+mkdir -p ../../Build && cd ../../Build
+cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release ..
+
+# 2. Build APTrack
+cd ../../OEPlugins/APTrack
+mkdir -p Build && cd Build
+cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release ..
+cmake --build . --config Release --parallel
+```
+
+Copy the resulting `Build/APTrack.so` into your Open Ephys GUI `plugins/` directory.
+
+### Windows (Visual Studio 2022)
+
+1. Configure `plugin-GUI` in `plugin-GUI/Build` (`cmake -G "Visual Studio 17 2022" -A x64 ..`) and either build the GUI in **Release** mode or extract `open-ephys-v1.1.0-windows.zip` into `plugin-GUI/Build/Release/` so `open-ephys.lib` is present.
+2. Build APTrack:
+   ```bash
+   cd OEPlugins/APTrack
+   mkdir Build && cd Build
+   cmake -G "Visual Studio 17 2022" -A x64 ..
+   cmake --build . --config Release --parallel
+   ```
+3. Copy `Build/Release/APTrack.dll` into your Open Ephys GUI `plugins/` directory.
+
+### macOS
+
+```bash
+# 1. Configure plugin-GUI
+cd plugin-GUI && mkdir -p Build && cd Build
+cmake -DCMAKE_BUILD_TYPE=Release ..
+
+# 2. Build APTrack
+cd ../../OEPlugins/APTrack
+mkdir -p Build && cd Build
+cmake -DCMAKE_BUILD_TYPE=Release -G "Unix Makefiles" ..
+cmake --build . --config Release --parallel
+```
+
+Copy `Build/APTrack.bundle` into `~/Library/Application Support/open-ephys/plugins-api10/` (or run `cmake --install .`).
+
+### CI / GitHub Actions
+
+GitHub Actions workflows in [`.github/workflows/`](.github/workflows) automatically build APTrack for Linux, Windows, and macOS on manual `workflow_dispatch` runs and attach release binaries whenever a `v*` or `V*` tag is pushed.
+
+---
+
+## License & Copyright
+
+```text
 ------------------------------------------------------------------
 
-APTrack, a plugin for the Open-Ephys Gui
+APTrack, a plugin for the Open-Ephys GUI
 
 Copyright (C) 2019-2023 Eli Lilly and Company, University of Bristol, Open Ephys
 Authors: Aidan Nickerson, Grace Stangroome, Merle Zhang, James O'Sullivan, Manuel Martinez
@@ -262,5 +273,4 @@ GNU General Public License for more details.
 
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
-
 ```
