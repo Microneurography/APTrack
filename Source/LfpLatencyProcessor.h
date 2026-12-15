@@ -359,6 +359,7 @@ public:
     uint32_t getCurrentTrack() const;
     int getPublishedCurrentSample() const;
     std::vector<SpikeGroupOverlay> getSpikeGroupOverlays(int maxTrackAge);
+    bool getSelectedUnitRecentHitPeaks(int maxHits, int &outGroupIndex, std::vector<float> &outPeaksUv);
     float getPeakInWindow(int trackAge, int centerSample, int halfWindow);
     std::vector<SpikeExportRow> getAllSpikeHistoryForExport();
     int getSelectedSpike();

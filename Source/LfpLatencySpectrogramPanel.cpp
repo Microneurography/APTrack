@@ -331,6 +331,42 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
         g.setColour(cbActive ? juce::Colour(0xff6b7280) : juce::Colour(0xff4a4f59));
         g.drawRect(cbX, cbY, cbW, cbH, 1);
 
+        // Selected unit's recent hit intensity marks (last N hits, faded oldest -> newest)
+        if (selectedUnitGroupIndex >= 0 && !selectedUnitRecentHitPeaks.empty())
+        {
+            const juce::Colour unitColour = getSpikeGroupColour(selectedUnitGroupIndex);
+            const size_t nHits = selectedUnitRecentHitPeaks.size();
+            const float x1 = static_cast<float>(cbX + 1);
+            const float x2 = static_cast<float>(cbX + cbW - 1);
+
+            for (size_t i = 0; i < nHits; ++i)
+            {
+                const float peakUv = selectedUnitRecentHitPeaks[i];
+                const float hitNorm = std::clamp((peakUv - low) / (high - low), 0.0f, 1.0f);
+                const float hitY = static_cast<float>(cbY) + (1.0f - hitNorm) * static_cast<float>(cbH);
+                const bool isLatest = (i + 1 == nHits);
+                const float recency = (nHits > 1)
+                                          ? (static_cast<float>(i) / static_cast<float>(nHits - 1))
+                                          : 1.0f;
+                const float alpha = isLatest ? 0.95f : (0.25f + 0.55f * recency);
+
+                if (isLatest)
+                {
+                    g.setColour(juce::Colour(0xcc14161a));
+                    g.drawLine(x1, hitY, x2, hitY, 3.0f);
+                    g.setColour(unitColour.withAlpha(alpha));
+                    g.drawLine(x1, hitY, x2, hitY, 1.8f);
+                }
+                else
+                {
+                    g.setColour(juce::Colour(0x6614161a));
+                    g.drawLine(x1, hitY, x2, hitY, 2.0f);
+                    g.setColour(unitColour.withAlpha(alpha));
+                    g.drawLine(x1, hitY, x2, hitY, 1.1f);
+                }
+            }
+        }
+
         const float detNorm = std::clamp((det - low) / (high - low), 0.0f, 1.0f);
         const float detY = static_cast<float>(cbY) + (1.0f - detNorm) * static_cast<float>(cbH);
         g.setColour(cbActive ? juce::Colour(0xff40f0ff) : juce::Colour(0xff00e5ff));
@@ -477,6 +513,16 @@ void LfpLatencySpectrogramPanel::updateSpectrogram(LfpLatencyProcessor &processo
     {
         spectrogram->update(processor, visualizerContent);
         currentSweepNumber = spectrogram->getCachedCurrentTrack();
+    }
+
+    int nextGroupIndex = -1;
+    std::vector<float> nextPeaks;
+    processor.getSelectedUnitRecentHitPeaks(kMaxColorbarHitMarks, nextGroupIndex, nextPeaks);
+    if (nextGroupIndex != selectedUnitGroupIndex || nextPeaks != selectedUnitRecentHitPeaks)
+    {
+        selectedUnitGroupIndex = nextGroupIndex;
+        selectedUnitRecentHitPeaks = std::move(nextPeaks);
+        repaint();
     }
 }
 

@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 
 class LfpLatencyProcessorVisualizerContentComponent;
 
@@ -70,6 +71,8 @@ public:
     std::function<void()> onThresholdInteractionFinished;
 
 private:
+    static constexpr int kMaxColorbarHitMarks = 20;
+
     juce::Rectangle<int> getColorbarBounds() const;
     bool isPointOverColorbar(juce::Point<float> pos) const;
     void updateDetectionThresholdFromY(float y);
@@ -88,6 +91,9 @@ private:
     bool lastSpikeHit = false;
     bool hoveringColorbar = false;
     bool draggingDetectionThreshold = false;
+
+    int selectedUnitGroupIndex = -1;
+    std::vector<float> selectedUnitRecentHitPeaks;
 
     double cachedSearchBoxValue = 150.0;
     double cachedSearchBoxWidth = 30.0;

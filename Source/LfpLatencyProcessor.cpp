@@ -602,6 +602,41 @@ std::vector<SpikeGroupOverlay> LfpLatencyProcessor::getSpikeGroupOverlays(int ma
     return overlays;
 }
 
+bool LfpLatencyProcessor::getSelectedUnitRecentHitPeaks(int maxHits, int &outGroupIndex, std::vector<float> &outPeaksUv)
+{
+    outGroupIndex = -1;
+    outPeaksUv.clear();
+
+    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+    for (size_t idx = 0; idx < spikeGroups.size(); ++idx)
+    {
+        const auto &sg = spikeGroups[idx];
+        if (!sg.isActive)
+        {
+            continue;
+        }
+
+        outGroupIndex = static_cast<int>(idx);
+        if (maxHits > 0 && !sg.spikeHistory.empty())
+        {
+            const size_t total = sg.spikeHistory.size();
+            const size_t count = std::min(total, static_cast<size_t>(maxHits));
+            outPeaksUv.reserve(count);
+            for (size_t i = total - count; i < total; ++i)
+            {
+                const float peak = sg.spikeHistory[i].spikePeakValue;
+                if (std::isfinite(peak) && peak >= 0.0f)
+                {
+                    outPeaksUv.push_back(peak);
+                }
+            }
+        }
+        return true;
+    }
+
+    return false;
+}
+
 float LfpLatencyProcessor::getPeakInWindow(int trackAge, int centerSample, int halfWindow)
 {
     if (currentTrack.load(std::memory_order_acquire) == 0)
