@@ -28,7 +28,7 @@
 
 namespace
 {
-void drawStatusPill(Graphics &g, Rectangle<int> bounds, const String &label, bool connected)
+void drawStatusPill(Graphics &g, juce::Rectangle<int> bounds, const String &label, bool connected)
 {
     const auto r = bounds.toFloat();
     g.setColour(connected ? juce::Colour(0xff233629) : juce::Colour(0xff262930));
@@ -51,7 +51,7 @@ void drawStatusPill(Graphics &g, Rectangle<int> bounds, const String &label, boo
 }
 
 void drawProgressRow(Graphics &g,
-                     Rectangle<int> rowBounds,
+                     juce::Rectangle<int> rowBounds,
                      const String &rowLabel,
                      const String &timeText,
                      float progress,

@@ -124,7 +124,7 @@ void MultiChannelGridPanel::rebuildHitBoxes()
                 const int r = i / cols;
                 const int c = i % cols;
                 TileHitBox box;
-                box.bounds = Rectangle<float>(
+                box.bounds = juce::Rectangle<float>(
                     static_cast<float>(gridArea.getX()) + static_cast<float>(c) * (cellW + gap),
                     static_cast<float>(gridArea.getY()) + static_cast<float>(r) * (cellH + gap),
                     std::max(1.0f, cellW),
@@ -162,7 +162,7 @@ void MultiChannelGridPanel::rebuildHitBoxes()
                 const int r = i / cols;
                 const int c = i % cols;
                 TileHitBox box;
-                box.bounds = Rectangle<float>(
+                box.bounds = juce::Rectangle<float>(
                     static_cast<float>(gridArea.getX()) + static_cast<float>(c) * (cellW + gap),
                     static_cast<float>(gridArea.getY()) + static_cast<float>(r) * (cellH + gap),
                     std::max(1.0f, cellW),

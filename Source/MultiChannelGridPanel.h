@@ -56,7 +56,7 @@ public:
 private:
     struct TileHitBox
     {
-        Rectangle<float> bounds;
+        juce::Rectangle<float> bounds;
         int channelIndex = -1;
         bool fromRefinedGrid = false;
         size_t entryIndex = 0;
@@ -71,9 +71,9 @@ private:
 
     std::unique_ptr<TextButton> peakModeButton;
 
-    Rectangle<int> allChannelsArea;
-    Rectangle<int> refinedArea;
-    Rectangle<int> footerArea;
+    juce::Rectangle<int> allChannelsArea;
+    juce::Rectangle<int> refinedArea;
+    juce::Rectangle<int> footerArea;
     std::vector<TileHitBox> tileHitBoxes;
 
     int hoveredChannelIndex = -1;
