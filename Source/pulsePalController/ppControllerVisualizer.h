@@ -78,11 +78,11 @@ private:
     float stepProgress = 0.0f;
     float totalProgress = 0.0f;
 
-    Rectangle<int> headerBounds;
-    Rectangle<int> ppPillBounds;
-    Rectangle<int> usPillBounds;
-    Rectangle<int> stepSummaryBounds;
-    Rectangle<int> stepRowBounds;
-    Rectangle<int> totalRowBounds;
-    Rectangle<int> commentRowBounds;
+    juce::Rectangle<int> headerBounds;
+    juce::Rectangle<int> ppPillBounds;
+    juce::Rectangle<int> usPillBounds;
+    juce::Rectangle<int> stepSummaryBounds;
+    juce::Rectangle<int> stepRowBounds;
+    juce::Rectangle<int> totalRowBounds;
+    juce::Rectangle<int> commentRowBounds;
 };
