@@ -592,7 +592,10 @@ std::vector<SpikeGroupOverlay> LfpLatencyProcessor::getSpikeGroupOverlays(int ma
                 {
                     break;
                 }
-                overlay.recentPoints.push_back({static_cast<int>(age), it->spikeSampleLatency});
+                overlay.recentPoints.push_back({static_cast<int>(age),
+                                                it->spikeSampleLatency,
+                                                std::max(1, it->windowSize),
+                                                it->threshold});
             }
         }
 

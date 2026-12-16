@@ -209,6 +209,8 @@ struct SpikeTrajectoryPoint
 {
     int trackAge = 0; // 0 = currentTrack, 1 = previous, etc.
     int sampleLatency = 0;
+    int windowSize = 1;
+    float threshold = 0.0f;
 };
 
 struct SpikeGroupOverlay

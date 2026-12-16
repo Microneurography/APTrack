@@ -87,9 +87,28 @@ private:
         PanViewport
     };
 
+    struct TrackUnitHit
+    {
+        int sampleLatency = 0;
+        int windowSize = 1;
+        float threshold = 0.0f;
+        int groupIndex = 0;
+        bool isActive = false;
+
+        bool operator==(const TrackUnitHit &other) const
+        {
+            return sampleLatency == other.sampleLatency &&
+                   windowSize == other.windowSize &&
+                   threshold == other.threshold &&
+                   groupIndex == other.groupIndex &&
+                   isActive == other.isActive;
+        }
+    };
+
     Image image;
     std::vector<std::vector<float>> bmap;
     std::vector<std::vector<float>> peakMap;
+    std::vector<std::vector<TrackUnitHit>> trackUnitHits;
 
     int cachedColorMap = kWhot;
     int cachedTracksToDisplay = tracksAmount;
@@ -123,6 +142,7 @@ private:
     int dragCenterSample = 0;
 
     void paintAll(Colour colour);
+    bool findUnitColourForBin(int track, int binStartSample, int binEndSample, float rawPeak, juce::Colour &outColour) const;
     void renderTrack(LfpLatencyProcessor &processor,
                      int track,
                      int drawImageWidth,

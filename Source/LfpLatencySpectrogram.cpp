@@ -36,7 +36,8 @@ constexpr float kRightEdgeHitZonePx = 44.0f;
 LfpLatencySpectrogram::LfpLatencySpectrogram(int imageWidth, int imageHeight)
     : image(Image::RGB, std::max(1, imageWidth), std::max(1, imageHeight), true),
       bmap(tracksAmount, std::vector<float>(static_cast<size_t>(std::max(1, imageHeight)), 0.0f)),
-      peakMap(tracksAmount, std::vector<float>(static_cast<size_t>(std::max(1, imageHeight)), 0.0f))
+      peakMap(tracksAmount, std::vector<float>(static_cast<size_t>(std::max(1, imageHeight)), 0.0f)),
+      trackUnitHits(tracksAmount)
 {
     paintAll(Colour(0xff14161a));
     setMouseCursor(juce::MouseCursor::CrosshairCursor);
@@ -69,6 +70,63 @@ void LfpLatencySpectrogram::paintAll(Colour colour)
             bitmapData.setPixelColour(ii, jj, colour);
         }
     }
+}
+
+bool LfpLatencySpectrogram::findUnitColourForBin(int track,
+                                                 int binStartSample,
+                                                 int binEndSample,
+                                                 float rawPeak,
+                                                 juce::Colour &outColour) const
+{
+    if (track < 0 || static_cast<size_t>(track) >= trackUnitHits.size())
+    {
+        return false;
+    }
+
+    const auto &hits = trackUnitHits[static_cast<size_t>(track)];
+    if (hits.empty())
+    {
+        return false;
+    }
+
+    const float binCenter = 0.5f * static_cast<float>(binStartSample + binEndSample - 1);
+    const TrackUnitHit *bestHit = nullptr;
+    float bestDist = 0.0f;
+
+    for (const auto &hit : hits)
+    {
+        if (rawPeak < hit.threshold)
+        {
+            continue;
+        }
+
+        const int halfWin = std::max(1, hit.windowSize);
+        const int winStart = hit.sampleLatency - halfWin;
+        const int winEnd = hit.sampleLatency + halfWin;
+        if (binEndSample <= winStart || binStartSample > winEnd)
+        {
+            continue;
+        }
+
+        const float dist = std::abs(binCenter - static_cast<float>(hit.sampleLatency));
+        if (bestHit == nullptr ||
+            dist < bestDist - 1e-3f ||
+            (std::abs(dist - bestDist) <= 1e-3f &&
+             ((hit.isActive && !bestHit->isActive) ||
+              (hit.isActive == bestHit->isActive && hit.groupIndex < bestHit->groupIndex))))
+        {
+            bestHit = &hit;
+            bestDist = dist;
+        }
+    }
+
+    if (bestHit == nullptr)
+    {
+        return false;
+    }
+
+    outColour = getSpikeGroupColour(bestHit->groupIndex);
+    return true;
 }
 
 void LfpLatencySpectrogram::renderTrack(LfpLatencyProcessor &processor,
@@ -131,11 +189,17 @@ void LfpLatencySpectrogram::renderTrack(LfpLatencyProcessor &processor,
 
                 if (bitmapData != nullptr)
                 {
-                    const juce::Colour col = sampleColorMap(cachedColorMap,
-                                                            wLevel,
-                                                            lastWindowPeak,
-                                                            cachedDetThresh,
-                                                            cachedHighThresh);
+                    const int binStart = cachedStartSample + imageLinePoint * cachedSpw;
+                    const int binEnd = binStart + cachedSpw;
+                    juce::Colour col;
+                    if (!findUnitColourForBin(track, binStart, binEnd, lastWindowPeak, col))
+                    {
+                        col = sampleColorMap(cachedColorMap,
+                                             wLevel,
+                                             lastWindowPeak,
+                                             cachedDetThresh,
+                                             cachedHighThresh);
+                    }
                     const int y = drawImageHeight - imageLinePoint - 1;
                     if (y >= 0 && y < drawImageHeight)
                     {
@@ -209,6 +273,7 @@ void LfpLatencySpectrogram::renderLinesOverlay(int drawImageWidth, int drawImage
         wavePath.startNewSubPath(baseX, static_cast<float>(drawImageHeight));
 
         const auto &trackBmap = bmap[static_cast<size_t>(x)];
+        const auto &trackPeak = peakMap[static_cast<size_t>(x)];
         for (int y = 0; y < drawImageHeight; ++y)
         {
             const float level = trackBmap[static_cast<size_t>(y)];
@@ -216,7 +281,15 @@ void LfpLatencySpectrogram::renderLinesOverlay(int drawImageWidth, int drawImage
             const float curY = static_cast<float>(drawImageHeight - y - 1) + 0.5f;
             wavePath.lineTo(curX, curY);
 
-            if (level > detectionThresholdScaled)
+            const int binStart = cachedStartSample + y * cachedSpw;
+            const int binEnd = binStart + cachedSpw;
+            juce::Colour unitCol;
+            if (findUnitColourForBin(x, binStart, binEnd, trackPeak[static_cast<size_t>(y)], unitCol))
+            {
+                g.setColour(unitCol);
+                g.drawLine(leftEdge, curY, rightEdge, curY, 0.9f);
+            }
+            else if (level > detectionThresholdScaled)
             {
                 highlightPath.startNewSubPath(leftEdge, curY);
                 highlightPath.lineTo(rightEdge, curY);
@@ -264,6 +337,38 @@ void LfpLatencySpectrogram::update(LfpLatencyProcessor &processor, const LfpLate
     cachedArtifactBlankingMs = processor.getArtifactBlankingMs();
     cachedOverlays = processor.getSpikeGroupOverlays(cachedTracksToDisplay);
 
+    std::vector<std::vector<TrackUnitHit>> newTrackUnitHits(static_cast<size_t>(tracksAmount));
+    for (const auto &group : cachedOverlays)
+    {
+        for (const auto &pt : group.recentPoints)
+        {
+            if (pt.trackAge >= 0 && pt.trackAge < tracksAmount)
+            {
+                newTrackUnitHits[static_cast<size_t>(pt.trackAge)].push_back({pt.sampleLatency,
+                                                                              std::max(1, pt.windowSize),
+                                                                              pt.threshold,
+                                                                              group.groupIndex,
+                                                                              group.isActive});
+            }
+        }
+    }
+
+    const bool sizeChanged = (trackUnitHits.size() != newTrackUnitHits.size());
+    const bool track0HitsChanged = sizeChanged || (trackUnitHits[0] != newTrackUnitHits[0]);
+    bool olderTrackHitsChanged = sizeChanged;
+    if (!olderTrackHitsChanged)
+    {
+        for (size_t t = 1; t < newTrackUnitHits.size(); ++t)
+        {
+            if (trackUnitHits[t] != newTrackUnitHits[t])
+            {
+                olderTrackHitsChanged = true;
+                break;
+            }
+        }
+    }
+    trackUnitHits = std::move(newTrackUnitHits);
+
     const bool viewParamsUnchanged =
         (cachedStartSample == lastStartSample) &&
         (cachedSpw == lastSpw) &&
@@ -275,7 +380,9 @@ void LfpLatencySpectrogram::update(LfpLatencyProcessor &processor, const LfpLate
     if (hasRenderedOnce &&
         cachedCurrentTrack == lastTrack &&
         pubSample == lastSample &&
-        viewParamsUnchanged)
+        viewParamsUnchanged &&
+        !track0HitsChanged &&
+        !olderTrackHitsChanged)
     {
         return;
     }
@@ -294,7 +401,8 @@ void LfpLatencySpectrogram::update(LfpLatencyProcessor &processor, const LfpLate
     }
     else if (hasRenderedOnce &&
              cachedCurrentTrack == lastTrack &&
-             viewParamsUnchanged)
+             viewParamsUnchanged &&
+             !olderTrackHitsChanged)
     {
         juce::Image::BitmapData bitmapData(image, juce::Image::BitmapData::writeOnly);
         renderTrack(processor, 0, drawImageWidth, drawImageHeight, pixelsPerTrack, &bitmapData);
@@ -577,52 +685,6 @@ void LfpLatencySpectrogram::paint(Graphics &g)
     for (const auto &group : cachedOverlays)
     {
         const juce::Colour groupColour = getSpikeGroupColour(group.groupIndex);
-
-        if (!group.recentPoints.empty())
-        {
-            auto pts = group.recentPoints;
-            std::sort(pts.begin(), pts.end(), [](const SpikeTrajectoryPoint &a, const SpikeTrajectoryPoint &b) {
-                return a.trackAge > b.trackAge;
-            });
-
-            juce::Path trajPath;
-            bool started = false;
-            for (const auto &pt : pts)
-            {
-                if (pt.trackAge < 0 || pt.trackAge >= cachedTracksToDisplay)
-                {
-                    continue;
-                }
-                const float px = trackAgeToXCenter(pt.trackAge);
-                const float py = sampleToY(static_cast<float>(pt.sampleLatency));
-                if (!started)
-                {
-                    trajPath.startNewSubPath(px, py);
-                    started = true;
-                }
-                else
-                {
-                    trajPath.lineTo(px, py);
-                }
-            }
-
-            if (started)
-            {
-                g.setColour(groupColour.withAlpha(group.isActive ? 0.85f : 0.55f));
-                g.strokePath(trajPath, juce::PathStrokeType(group.isActive ? 1.6f : 1.1f));
-
-                for (const auto &pt : pts)
-                {
-                    if (pt.trackAge < 0 || pt.trackAge >= cachedTracksToDisplay)
-                    {
-                        continue;
-                    }
-                    const float px = trackAgeToXCenter(pt.trackAge);
-                    const float py = sampleToY(static_cast<float>(pt.sampleLatency));
-                    g.fillEllipse(px - 2.5f, py - 2.5f, 5.0f, 5.0f);
-                }
-            }
-        }
 
         if (group.isActive)
         {
