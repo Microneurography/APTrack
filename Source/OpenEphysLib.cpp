@@ -25,6 +25,7 @@
 
 #include <PluginInfo.h>
 #include "LfpLatencyProcessor.h"
+#include "APSearchProcessor.h"
 #include <string>
 
 #ifdef WIN32
@@ -36,7 +37,7 @@
 
 using namespace Plugin;
 // Number of plugins defined on the library. Can be of different types (Processors, RecordEngines, etc...)
-#define NUM_PLUGINS 1
+#define NUM_PLUGINS 2
 
 extern "C" EXPORT void getLibInfo(Plugin::LibraryInfo *info)
 {
@@ -72,6 +73,12 @@ extern "C" EXPORT int getPluginInfo(int index, Plugin::PluginInfo *info)
         // Class factory pointer. Replace "ExampleProcessor" with the name of your class.
 
         info->processor.creator = &(Plugin::createProcessor<LfpLatencyProcessor>);
+        break;
+    case 1:
+        info->type = Plugin::Type::PROCESSOR;
+        info->processor.name = "APTrack Search";
+        info->processor.type = Processor::Type::SINK;
+        info->processor.creator = &(Plugin::createProcessor<APSearchProcessor>);
         break;
         /**
           Examples for other plugin types
