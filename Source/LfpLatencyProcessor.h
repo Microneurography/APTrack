@@ -93,6 +93,27 @@ enum class TriggerSourceMode : int
     DigitalTTL = 1
 };
 
+enum class TriggerCalibrationState : int
+{
+    Idle = 0,
+    Armed = 1,
+    SamplingNoise = 2,
+    Completed = 3
+};
+
+struct TriggerCalibrationSnapshot
+{
+    TriggerCalibrationState state = TriggerCalibrationState::Idle;
+    float progress = 0.0f;
+    float calibratedThreshold = 2.5f;
+    float suggestedMax = 150.0f;
+    float noisePeakAbs = -1.0f;
+    float noiseStdAbs = 0.0f;
+    float observedPeakAbs = -1.0f;
+    bool autoCalibrateOnStart = true;
+    uint64_t calibrationRevision = 0;
+};
+
 struct PersistentUiState
 {
     float lowImageThreshold = 5.0f;
@@ -288,6 +309,13 @@ public:
     void setArtifactBlankingMs(float ms);
     float getTriggerThreshold() const;
     void setTriggerThreshold(float v);
+    float getSuggestedTriggerMax() const;
+    void setSuggestedTriggerMax(float maxVal);
+    bool getAutoCalibrateTriggerOnStart() const;
+    void setAutoCalibrateTriggerOnStart(bool enabled);
+    void startTriggerNoiseCalibration(float durationSec = 2.0f);
+    void cancelTriggerNoiseCalibration();
+    TriggerCalibrationSnapshot getTriggerCalibrationSnapshot() const;
     int getDataChannelIndex() const;
     void setDataChannelIndex(int idx);
     int getTriggerChannelIndex() const;
@@ -445,6 +473,25 @@ private:
     int peakThreshold = 0;
 
     std::atomic<float> stimulus_threshold{2.5f};
+    std::atomic<float> suggestedTriggerMax{150.0f};
+    std::atomic<bool> acquisitionActive{false};
+    std::atomic<bool> autoCalibrateTriggerOnStart{true};
+    std::atomic<int> triggerCalibrationState{static_cast<int>(TriggerCalibrationState::Idle)};
+    std::atomic<bool> triggerCalibrationResetRequested{false};
+    std::atomic<float> triggerCalibrationDurationSec{2.0f};
+    std::atomic<float> triggerCalibrationProgress{0.0f};
+    std::atomic<float> lastTriggerNoisePeakAbs{-1.0f};
+    std::atomic<float> lastTriggerNoiseStdAbs{0.0f};
+    std::atomic<float> observedTriggerPeakAbs{-1.0f};
+    std::atomic<uint64_t> triggerCalibrationRevision{0};
+
+    // Audio-thread-only Welford accumulators for noise calibration
+    int64_t calSampleCount = 0;
+    double calAbsMean = 0.0;
+    double calAbsM2 = 0.0;
+    double calNoisePeakAbs = 0.0;
+
+    static float computeNiceTriggerMax(float rawMax);
 
     mutable std::mutex persistentState_mutex;
     PersistentUiState persistentUiState;

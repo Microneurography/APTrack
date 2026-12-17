@@ -658,6 +658,32 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
         updateTriggerSummary();
         tryToSave();
     };
+    rightMiddlePanel->onSampleNoiseClicked = [this]()
+    {
+        if (processor != nullptr)
+        {
+            const auto snap = processor->getTriggerCalibrationSnapshot();
+            if (snap.state == TriggerCalibrationState::SamplingNoise ||
+                snap.state == TriggerCalibrationState::Armed)
+            {
+                processor->cancelTriggerNoiseCalibration();
+            }
+            else
+            {
+                processor->startTriggerNoiseCalibration(2.0f);
+            }
+        }
+        updateTriggerSummary();
+    };
+    rightMiddlePanel->onAutoCalibrateOnStartChanged = [this](bool enabled)
+    {
+        if (processor != nullptr)
+        {
+            processor->setAutoCalibrateTriggerOnStart(enabled);
+        }
+        updateTriggerSummary();
+        tryToSave();
+    };
     rightMiddlePanel->onRefractoryMsChanged = [this](float ms)
     {
         if (processor != nullptr)
@@ -1185,6 +1211,7 @@ void LfpLatencyProcessorVisualizerContentComponent::buttonClicked(Button *button
 
         rightMiddlePanel->setBounds(10, 184, 300, 195);
         updateTriggerControlStates();
+        updateTriggerSummary();
 
         view->setSize(320, 390);
         auto &setupBox = juce::CallOutBox::launchAsynchronously(std::move(view), otherControlPanel->getOptionsBoundsInPanelParent(), this);
@@ -1367,7 +1394,9 @@ void LfpLatencyProcessorVisualizerContentComponent::syncFromProcessorState()
 
     if (rightMiddlePanel != nullptr)
     {
+        rightMiddlePanel->setTriggerThresholdRange(0.01, static_cast<double>(processor->getSuggestedTriggerMax()));
         rightMiddlePanel->setTriggerThresholdValue(static_cast<double>(processor->getTriggerThreshold()), juce::dontSendNotification);
+        rightMiddlePanel->setAutoCalibrateOnStart(processor->getAutoCalibrateTriggerOnStart(), juce::dontSendNotification);
         rightMiddlePanel->setRefractoryMsValue(processor->getTriggerRefractoryMs(), juce::dontSendNotification);
         rightMiddlePanel->setArtifactBlankingMsValue(processor->getArtifactBlankingMs(), juce::dontSendNotification);
     }
@@ -1443,16 +1472,38 @@ void LfpLatencyProcessorVisualizerContentComponent::updateTriggerControlStates()
 
 void LfpLatencyProcessorVisualizerContentComponent::updateTriggerSummary()
 {
-    if (otherControlPanel == nullptr || processor == nullptr)
+    if (processor == nullptr)
+    {
+        return;
+    }
+
+    const bool isDigitalTtl = (processor->getTriggerSourceMode() == static_cast<int>(TriggerSourceMode::DigitalTTL));
+    const TriggerCalibrationSnapshot calSnap = processor->getTriggerCalibrationSnapshot();
+
+    if (rightMiddlePanel != nullptr)
+    {
+        if (!isDigitalTtl && !rightMiddlePanel->isTriggerThresholdDragging())
+        {
+            rightMiddlePanel->setTriggerThresholdRange(0.01, static_cast<double>(calSnap.suggestedMax));
+        }
+        rightMiddlePanel->setTriggerCalibrationStatus(calSnap, isDigitalTtl);
+    }
+
+    if (otherControlPanel == nullptr)
     {
         return;
     }
 
     const int refractoryMs = static_cast<int>(std::lround(processor->getTriggerRefractoryMs()));
-    if (processor->getTriggerSourceMode() == static_cast<int>(TriggerSourceMode::DigitalTTL))
+    if (isDigitalTtl)
     {
         const int ttlLine = std::clamp(processor->getTriggerTtlLine(), 0, 7) + 1;
         otherControlPanel->setTriggerSummaryText("Trig: TTL " + String(ttlLine) + " (" + String(refractoryMs) + "ms)");
+    }
+    else if (calSnap.state == TriggerCalibrationState::SamplingNoise)
+    {
+        const int pct = std::clamp(static_cast<int>(std::lround(calSnap.progress * 100.0f)), 0, 100);
+        otherControlPanel->setTriggerSummaryText("Trig: Sampling noise (" + String(pct) + "%)");
     }
     else
     {
@@ -1467,7 +1518,15 @@ void LfpLatencyProcessorVisualizerContentComponent::updateTriggerSummary()
             }
         }
         const float thresh = processor->getTriggerThreshold();
-        otherControlPanel->setTriggerSummaryText("Trig: " + chanText + " >" + String(thresh, 1) + " (" + String(refractoryMs) + "ms)");
+        if (calSnap.state == TriggerCalibrationState::Armed)
+        {
+            otherControlPanel->setTriggerSummaryText("Trig: " + chanText + " (Cal on start)");
+        }
+        else
+        {
+            const int decimals = (thresh >= 10.0f) ? 1 : 2;
+            otherControlPanel->setTriggerSummaryText("Trig: " + chanText + " >" + String(thresh, decimals) + " (" + String(refractoryMs) + "ms)");
+        }
     }
 }
 

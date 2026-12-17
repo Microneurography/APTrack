@@ -25,6 +25,8 @@
 */
 
 #include "LfpLatencyRightMiddlePanel.h"
+#include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -32,11 +34,15 @@ void configureDarkHorizontalSlider(Slider &slider,
                                  Label &label,
                                  const String &labelText,
                                  const String &tooltipText,
+                                 const String &suffix,
                                  Slider::Listener *listener)
 {
     slider.setSliderStyle(Slider::LinearHorizontal);
     slider.setTextBoxStyle(Slider::TextBoxRight, false, 62, 18);
-    slider.setTextValueSuffix(" ms");
+    if (suffix.isNotEmpty())
+    {
+        slider.setTextValueSuffix(suffix);
+    }
     slider.setName(labelText);
     slider.setTooltip(tooltipText);
     slider.setColour(Slider::backgroundColourId, juce::Colour(0xff262930));
@@ -54,29 +60,71 @@ void configureDarkHorizontalSlider(Slider &slider,
     label.setJustificationType(juce::Justification::centred);
     label.setMinimumHorizontalScale(0.75f);
 }
+
+String formatCompactAmplitude(float v)
+{
+    if (!std::isfinite(v) || v < 0.0f)
+    {
+        return "--";
+    }
+    if (v >= 100.0f)
+    {
+        return String(v, 0);
+    }
+    if (v >= 10.0f)
+    {
+        return String(v, 1);
+    }
+    return String(v, 2);
+}
 } // namespace
 
-LfpLatencyRightMiddlePanel::LfpLatencyRightMiddlePanel(LfpLatencyProcessorVisualizerContentComponent *content)
+LfpLatencyRightMiddlePanel::LfpLatencyRightMiddlePanel(LfpLatencyProcessorVisualizerContentComponent * /*content*/)
 {
     ROISpikeLatency = new LfpLatencyLabelTextEditor("ROI Spike Location");
     ROISpikeMagnitude = new LfpLatencyLabelTextEditor("ROI Spike Value");
-    triggerThreshold = new LfpLatencyLabelSlider("Trigger Threshold");
 
-    triggerThreshold->setSliderRange(0.1, 150.0);
-    triggerThreshold->setSliderValue(2.5, juce::dontSendNotification);
-    triggerThreshold->addSliderListener(this);
-    if (content != nullptr)
-    {
-        triggerThreshold->addSliderListener(content);
-    }
+    triggerThresholdLabel = std::make_unique<Label>("TriggerThresholdLabel");
+    triggerThresholdSlider = std::make_unique<Slider>();
+    configureDarkHorizontalSlider(*triggerThresholdSlider,
+                                  *triggerThresholdLabel,
+                                  "Trigger Thresh",
+                                  "Analog stimulus trigger threshold (max scales automatically from channel signal)",
+                                  "",
+                                  this);
+    triggerThresholdSlider->setRange(0.01, 150.0, 0.01);
+    triggerThresholdSlider->setSkewFactor(0.45);
+    triggerThresholdSlider->setNumDecimalPlacesToDisplay(2);
+    triggerThresholdSlider->setValue(2.5, juce::dontSendNotification);
+
+    sampleNoiseButton = std::make_unique<TextButton>("Sample Noise");
+    sampleNoiseButton->setTooltip("Sample trigger channel noise for 2 s (triggers muted) to auto-calibrate threshold and scale");
+    sampleNoiseButton->setColour(TextButton::buttonColourId, juce::Colour(0xff3c4452));
+    sampleNoiseButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    sampleNoiseButton->addListener(this);
+
+    autoCalOnStartToggle = std::make_unique<ToggleButton>("Auto on start");
+    autoCalOnStartToggle->setTooltip("Automatically sample noise for 2 s when acquisition starts before arming triggers");
+    autoCalOnStartToggle->setColour(ToggleButton::textColourId, juce::Colour(0xffd0d6e0));
+    autoCalOnStartToggle->setColour(ToggleButton::tickColourId, juce::Colour(0xff6b8afd));
+    autoCalOnStartToggle->setColour(ToggleButton::tickDisabledColourId, juce::Colour(0xff707784));
+    autoCalOnStartToggle->setToggleState(true, juce::dontSendNotification);
+    autoCalOnStartToggle->addListener(this);
+
+    triggerStatsLabel = std::make_unique<Label>("TriggerStatsLabel", "Noise: --  Peak: --  Max: 150");
+    triggerStatsLabel->setFont(juce::Font(juce::FontOptions(10.5f)));
+    triggerStatsLabel->setColour(Label::textColourId, juce::Colour(0xff9ea7b8));
+    triggerStatsLabel->setJustificationType(juce::Justification::centredLeft);
+    triggerStatsLabel->setMinimumHorizontalScale(0.75f);
 
     refractoryLabel = std::make_unique<Label>("RefractoryLabel");
     refractorySlider = std::make_unique<Slider>();
     configureDarkHorizontalSlider(*refractorySlider,
-                                *refractoryLabel,
-                                "Refractory (ms)",
-                                "Minimum interval after a trigger before re-triggering",
-                                this);
+                                  *refractoryLabel,
+                                  "Refractory (ms)",
+                                  "Minimum interval after a trigger before re-triggering",
+                                  " ms",
+                                  this);
     refractorySlider->setRange(1.0, 2000.0, 1.0);
     refractorySlider->setSkewFactor(0.4);
     refractorySlider->setNumDecimalPlacesToDisplay(0);
@@ -85,17 +133,22 @@ LfpLatencyRightMiddlePanel::LfpLatencyRightMiddlePanel(LfpLatencyProcessorVisual
     blankingLabel = std::make_unique<Label>("BlankingLabel");
     blankingSlider = std::make_unique<Slider>();
     configureDarkHorizontalSlider(*blankingSlider,
-                                *blankingLabel,
-                                "Blanking (ms)",
-                                "Post-stimulus artifact blanking duration",
-                                this);
+                                  *blankingLabel,
+                                  "Blanking (ms)",
+                                  "Post-stimulus artifact blanking duration",
+                                  " ms",
+                                  this);
     blankingSlider->setRange(0.0, 50.0, 0.5);
     blankingSlider->setNumDecimalPlacesToDisplay(1);
     blankingSlider->setValue(5.0, juce::dontSendNotification);
 
     addAndMakeVisible(ROISpikeLatency);
     addAndMakeVisible(ROISpikeMagnitude);
-    addAndMakeVisible(triggerThreshold);
+    addAndMakeVisible(triggerThresholdLabel.get());
+    addAndMakeVisible(triggerThresholdSlider.get());
+    addAndMakeVisible(sampleNoiseButton.get());
+    addAndMakeVisible(autoCalOnStartToggle.get());
+    addAndMakeVisible(triggerStatsLabel.get());
     addAndMakeVisible(refractoryLabel.get());
     addAndMakeVisible(refractorySlider.get());
     addAndMakeVisible(blankingLabel.get());
@@ -104,6 +157,18 @@ LfpLatencyRightMiddlePanel::LfpLatencyRightMiddlePanel(LfpLatencyProcessorVisual
 
 LfpLatencyRightMiddlePanel::~LfpLatencyRightMiddlePanel()
 {
+    if (triggerThresholdSlider != nullptr)
+    {
+        triggerThresholdSlider->removeListener(this);
+    }
+    if (sampleNoiseButton != nullptr)
+    {
+        sampleNoiseButton->removeListener(this);
+    }
+    if (autoCalOnStartToggle != nullptr)
+    {
+        autoCalOnStartToggle->removeListener(this);
+    }
     if (refractorySlider != nullptr)
     {
         refractorySlider->removeListener(this);
@@ -118,19 +183,46 @@ void LfpLatencyRightMiddlePanel::resized()
 {
     auto area = getLocalBounds();
     constexpr int itemHeight = 22;
-    constexpr int triggerThresholdHeight = 52;
+    constexpr int statsHeight = 16;
     constexpr int gap = 4;
+    const int labelWidth = area.getWidth() / 3;
 
     area.removeFromTop(gap);
     ROISpikeLatency->setBounds(area.removeFromTop(itemHeight));
     area.removeFromTop(gap);
     ROISpikeMagnitude->setBounds(area.removeFromTop(itemHeight));
-    area.removeFromTop(gap);
-    triggerThreshold->setBounds(area.removeFromTop(triggerThresholdHeight));
-    area.removeFromTop(gap);
+    area.removeFromTop(gap + 2);
 
+    auto trigRow = area.removeFromTop(itemHeight);
+    if (triggerThresholdLabel != nullptr)
+    {
+        triggerThresholdLabel->setBounds(trigRow.removeFromLeft(labelWidth));
+    }
+    if (triggerThresholdSlider != nullptr)
+    {
+        triggerThresholdSlider->setBounds(trigRow);
+    }
+
+    area.removeFromTop(gap);
+    auto calRow = area.removeFromTop(itemHeight);
+    if (sampleNoiseButton != nullptr)
+    {
+        sampleNoiseButton->setBounds(calRow.removeFromLeft(132));
+    }
+    calRow.removeFromLeft(6);
+    if (autoCalOnStartToggle != nullptr)
+    {
+        autoCalOnStartToggle->setBounds(calRow);
+    }
+
+    area.removeFromTop(2);
+    if (triggerStatsLabel != nullptr)
+    {
+        triggerStatsLabel->setBounds(area.removeFromTop(statsHeight));
+    }
+
+    area.removeFromTop(gap + 2);
     auto refractoryRow = area.removeFromTop(itemHeight);
-    const int labelWidth = refractoryRow.getWidth() / 3;
     if (refractoryLabel != nullptr)
     {
         refractoryLabel->setBounds(refractoryRow.removeFromLeft(labelWidth));
@@ -173,11 +265,34 @@ void LfpLatencyRightMiddlePanel::sliderValueChanged(Slider *slider)
             onArtifactBlankingMsChanged(static_cast<float>(blankingSlider->getValue()));
         }
     }
-    else if (slider->getParentComponent() == triggerThreshold)
+    else if (slider == triggerThresholdSlider.get())
     {
         if (onTriggerThresholdChanged)
         {
-            onTriggerThresholdChanged(static_cast<float>(slider->getValue()));
+            onTriggerThresholdChanged(static_cast<float>(triggerThresholdSlider->getValue()));
+        }
+    }
+}
+
+void LfpLatencyRightMiddlePanel::buttonClicked(Button *button)
+{
+    if (button == nullptr)
+    {
+        return;
+    }
+
+    if (button == sampleNoiseButton.get())
+    {
+        if (onSampleNoiseClicked)
+        {
+            onSampleNoiseClicked();
+        }
+    }
+    else if (button == autoCalOnStartToggle.get())
+    {
+        if (onAutoCalibrateOnStartChanged)
+        {
+            onAutoCalibrateOnStartChanged(autoCalOnStartToggle->getToggleState());
         }
     }
 }
@@ -194,17 +309,126 @@ void LfpLatencyRightMiddlePanel::setROISpikeMagnitudeText(const String &newText)
 
 double LfpLatencyRightMiddlePanel::getTriggerThresholdValue() const
 {
-    return triggerThreshold->getSliderValue();
+    return triggerThresholdSlider != nullptr ? triggerThresholdSlider->getValue() : 2.5;
+}
+
+void LfpLatencyRightMiddlePanel::setTriggerThresholdRange(double minVal, double maxVal)
+{
+    if (triggerThresholdSlider == nullptr)
+    {
+        return;
+    }
+
+    const double safeMin = std::isfinite(minVal) ? std::max(0.01, minVal) : 0.01;
+    const double safeMax = std::isfinite(maxVal) ? std::max(safeMin + 0.99, maxVal) : 150.0;
+    const double curMin = triggerThresholdSlider->getMinimum();
+    const double curMax = triggerThresholdSlider->getMaximum();
+
+    if (std::abs(curMin - safeMin) < 1e-6 && std::abs(curMax - safeMax) < 1e-6)
+    {
+        return;
+    }
+
+    const double curVal = triggerThresholdSlider->getValue();
+    const double step = (safeMax >= 500.0) ? 0.5 : ((safeMax >= 50.0) ? 0.1 : 0.01);
+    triggerThresholdSlider->setRange(safeMin, safeMax, step);
+    triggerThresholdSlider->setNumDecimalPlacesToDisplay(safeMax >= 50.0 ? 1 : 2);
+    triggerThresholdSlider->setValue(std::clamp(curVal, safeMin, safeMax), juce::dontSendNotification);
 }
 
 void LfpLatencyRightMiddlePanel::setTriggerThresholdValue(double val, juce::NotificationType notification)
 {
-    triggerThreshold->setSliderValue(val, notification);
+    if (triggerThresholdSlider == nullptr || !std::isfinite(val))
+    {
+        return;
+    }
+
+    if (val > triggerThresholdSlider->getMaximum())
+    {
+        setTriggerThresholdRange(triggerThresholdSlider->getMinimum(), val * 1.25);
+    }
+    triggerThresholdSlider->setValue(std::clamp(val, triggerThresholdSlider->getMinimum(), triggerThresholdSlider->getMaximum()),
+                                     notification);
 }
 
 void LfpLatencyRightMiddlePanel::setTriggerThresholdEnabled(bool enabled)
 {
-    triggerThreshold->setEnabled(enabled);
+    if (triggerThresholdSlider != nullptr)
+    {
+        triggerThresholdSlider->setEnabled(enabled);
+    }
+    if (triggerThresholdLabel != nullptr)
+    {
+        triggerThresholdLabel->setAlpha(enabled ? 1.0f : 0.5f);
+    }
+    if (sampleNoiseButton != nullptr)
+    {
+        sampleNoiseButton->setEnabled(enabled);
+    }
+    if (autoCalOnStartToggle != nullptr)
+    {
+        autoCalOnStartToggle->setEnabled(enabled);
+    }
+    if (triggerStatsLabel != nullptr)
+    {
+        triggerStatsLabel->setAlpha(enabled ? 1.0f : 0.5f);
+    }
+}
+
+bool LfpLatencyRightMiddlePanel::isTriggerThresholdDragging() const
+{
+    return triggerThresholdSlider != nullptr && triggerThresholdSlider->isMouseButtonDown();
+}
+
+void LfpLatencyRightMiddlePanel::setAutoCalibrateOnStart(bool enabled, juce::NotificationType notification)
+{
+    if (autoCalOnStartToggle != nullptr)
+    {
+        autoCalOnStartToggle->setToggleState(enabled, notification);
+    }
+}
+
+void LfpLatencyRightMiddlePanel::setTriggerCalibrationStatus(const TriggerCalibrationSnapshot &snap, bool isDigitalTtl)
+{
+    if (sampleNoiseButton == nullptr || triggerStatsLabel == nullptr)
+    {
+        return;
+    }
+
+    if (isDigitalTtl)
+    {
+        sampleNoiseButton->setButtonText("Sample Noise");
+        sampleNoiseButton->setColour(TextButton::buttonColourId, juce::Colour(0xff3c4452));
+        triggerStatsLabel->setColour(Label::textColourId, juce::Colour(0xff9ea7b8));
+        triggerStatsLabel->setText("Digital TTL mode (no analog threshold)", juce::dontSendNotification);
+        return;
+    }
+
+    if (snap.state == TriggerCalibrationState::SamplingNoise)
+    {
+        const int pct = std::clamp(static_cast<int>(std::lround(snap.progress * 100.0f)), 0, 100);
+        sampleNoiseButton->setButtonText("Cancel (" + String(pct) + "%)");
+        sampleNoiseButton->setColour(TextButton::buttonColourId, juce::Colour(0xff3d6fa5));
+        triggerStatsLabel->setColour(Label::textColourId, juce::Colour(0xff7ec8ff));
+        triggerStatsLabel->setText("Sampling noise... " + String(pct) + "% (triggers muted)", juce::dontSendNotification);
+    }
+    else if (snap.state == TriggerCalibrationState::Armed)
+    {
+        sampleNoiseButton->setButtonText("Cancel Arm");
+        sampleNoiseButton->setColour(TextButton::buttonColourId, juce::Colour(0xff4f5d75));
+        triggerStatsLabel->setColour(Label::textColourId, juce::Colour(0xfff2c94c));
+        triggerStatsLabel->setText("Armed: will sample noise on start", juce::dontSendNotification);
+    }
+    else
+    {
+        sampleNoiseButton->setButtonText("Sample Noise");
+        sampleNoiseButton->setColour(TextButton::buttonColourId, juce::Colour(0xff3c4452));
+        triggerStatsLabel->setColour(Label::textColourId, juce::Colour(0xff9ea7b8));
+        triggerStatsLabel->setText("Noise: " + formatCompactAmplitude(snap.noisePeakAbs) +
+                                       "  Peak: " + formatCompactAmplitude(snap.observedPeakAbs) +
+                                       "  Max: " + formatCompactAmplitude(snap.suggestedMax),
+                                   juce::dontSendNotification);
+    }
 }
 
 float LfpLatencyRightMiddlePanel::getRefractoryMsValue() const

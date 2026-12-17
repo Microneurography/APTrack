@@ -129,7 +129,12 @@ int LfpLatencyProcessor::getTriggerSourceMode() const
 
 void LfpLatencyProcessor::setTriggerSourceMode(int mode)
 {
-    triggerSourceMode.store(std::clamp(mode, 0, 1), std::memory_order_relaxed);
+    const int clamped = std::clamp(mode, 0, 1);
+    const int prev = triggerSourceMode.exchange(clamped, std::memory_order_relaxed);
+    if (prev != clamped && clamped == static_cast<int>(TriggerSourceMode::DigitalTTL))
+    {
+        cancelTriggerNoiseCalibration();
+    }
 }
 
 int LfpLatencyProcessor::getTriggerTtlLine() const
@@ -168,6 +173,39 @@ void LfpLatencyProcessor::setArtifactBlankingMs(float ms)
     }
 }
 
+float LfpLatencyProcessor::computeNiceTriggerMax(float rawMax)
+{
+    if (!std::isfinite(rawMax) || rawMax <= 1.0f)
+    {
+        return 1.0f;
+    }
+
+    const float clamped = std::clamp(rawMax, 1.0f, 100000.0f);
+    const float exponent = std::floor(std::log10(clamped));
+    const float base = std::pow(10.0f, exponent);
+    const float mantissa = clamped / base;
+
+    float step = 10.0f;
+    if (mantissa <= 1.0f)
+    {
+        step = 1.0f;
+    }
+    else if (mantissa <= 2.0f)
+    {
+        step = 2.0f;
+    }
+    else if (mantissa <= 2.5f)
+    {
+        step = 2.5f;
+    }
+    else if (mantissa <= 5.0f)
+    {
+        step = 5.0f;
+    }
+
+    return std::clamp(step * base, 1.0f, 100000.0f);
+}
+
 float LfpLatencyProcessor::getTriggerThreshold() const
 {
     return stimulus_threshold.load(std::memory_order_relaxed);
@@ -177,8 +215,83 @@ void LfpLatencyProcessor::setTriggerThreshold(float v)
 {
     if (std::isfinite(v))
     {
-        stimulus_threshold.store(std::clamp(v, 0.0f, 1000.0f), std::memory_order_relaxed);
+        const float clamped = std::clamp(v, 0.01f, 100000.0f);
+        stimulus_threshold.store(clamped, std::memory_order_relaxed);
+        const float currentMax = suggestedTriggerMax.load(std::memory_order_relaxed);
+        if (clamped > currentMax)
+        {
+            suggestedTriggerMax.store(computeNiceTriggerMax(clamped * 1.25f), std::memory_order_relaxed);
+        }
     }
+}
+
+float LfpLatencyProcessor::getSuggestedTriggerMax() const
+{
+    return suggestedTriggerMax.load(std::memory_order_relaxed);
+}
+
+void LfpLatencyProcessor::setSuggestedTriggerMax(float maxVal)
+{
+    if (std::isfinite(maxVal) && maxVal > 0.0f)
+    {
+        const float thresh = stimulus_threshold.load(std::memory_order_relaxed);
+        const float effective = std::max(maxVal, thresh);
+        suggestedTriggerMax.store(std::clamp(effective, 1.0f, 100000.0f), std::memory_order_relaxed);
+    }
+}
+
+bool LfpLatencyProcessor::getAutoCalibrateTriggerOnStart() const
+{
+    return autoCalibrateTriggerOnStart.load(std::memory_order_relaxed);
+}
+
+void LfpLatencyProcessor::setAutoCalibrateTriggerOnStart(bool enabled)
+{
+    autoCalibrateTriggerOnStart.store(enabled, std::memory_order_relaxed);
+}
+
+void LfpLatencyProcessor::startTriggerNoiseCalibration(float durationSec)
+{
+    if (triggerSourceMode.load(std::memory_order_relaxed) == static_cast<int>(TriggerSourceMode::DigitalTTL))
+    {
+        return;
+    }
+
+    const float clampedSec = std::isfinite(durationSec) ? std::clamp(durationSec, 0.5f, 10.0f) : 2.0f;
+    triggerCalibrationDurationSec.store(clampedSec, std::memory_order_relaxed);
+    triggerCalibrationProgress.store(0.0f, std::memory_order_relaxed);
+
+    if (acquisitionActive.load(std::memory_order_acquire))
+    {
+        triggerCalibrationResetRequested.store(true, std::memory_order_release);
+        triggerCalibrationState.store(static_cast<int>(TriggerCalibrationState::SamplingNoise), std::memory_order_release);
+    }
+    else
+    {
+        triggerCalibrationState.store(static_cast<int>(TriggerCalibrationState::Armed), std::memory_order_release);
+    }
+}
+
+void LfpLatencyProcessor::cancelTriggerNoiseCalibration()
+{
+    triggerCalibrationResetRequested.store(false, std::memory_order_release);
+    triggerCalibrationProgress.store(0.0f, std::memory_order_relaxed);
+    triggerCalibrationState.store(static_cast<int>(TriggerCalibrationState::Idle), std::memory_order_release);
+}
+
+TriggerCalibrationSnapshot LfpLatencyProcessor::getTriggerCalibrationSnapshot() const
+{
+    TriggerCalibrationSnapshot snap;
+    snap.state = static_cast<TriggerCalibrationState>(triggerCalibrationState.load(std::memory_order_acquire));
+    snap.progress = triggerCalibrationProgress.load(std::memory_order_relaxed);
+    snap.calibratedThreshold = stimulus_threshold.load(std::memory_order_relaxed);
+    snap.suggestedMax = suggestedTriggerMax.load(std::memory_order_relaxed);
+    snap.noisePeakAbs = lastTriggerNoisePeakAbs.load(std::memory_order_relaxed);
+    snap.noiseStdAbs = lastTriggerNoiseStdAbs.load(std::memory_order_relaxed);
+    snap.observedPeakAbs = observedTriggerPeakAbs.load(std::memory_order_relaxed);
+    snap.autoCalibrateOnStart = autoCalibrateTriggerOnStart.load(std::memory_order_relaxed);
+    snap.calibrationRevision = triggerCalibrationRevision.load(std::memory_order_acquire);
+    return snap;
 }
 
 int LfpLatencyProcessor::getDataChannelIndex() const
@@ -198,7 +311,19 @@ int LfpLatencyProcessor::getTriggerChannelIndex() const
 
 void LfpLatencyProcessor::setTriggerChannelIndex(int idx)
 {
-    triggerChannel_idx.store(std::max(0, idx), std::memory_order_relaxed);
+    const int clamped = std::max(0, idx);
+    const int prev = triggerChannel_idx.exchange(clamped, std::memory_order_relaxed);
+    if (prev != clamped)
+    {
+        observedTriggerPeakAbs.store(-1.0f, std::memory_order_relaxed);
+        lastTriggerNoisePeakAbs.store(-1.0f, std::memory_order_relaxed);
+        lastTriggerNoiseStdAbs.store(0.0f, std::memory_order_relaxed);
+        if (triggerCalibrationState.load(std::memory_order_acquire) == static_cast<int>(TriggerCalibrationState::SamplingNoise))
+        {
+            triggerCalibrationResetRequested.store(true, std::memory_order_release);
+            triggerCalibrationProgress.store(0.0f, std::memory_order_relaxed);
+        }
+    }
 }
 
 PersistentUiState LfpLatencyProcessor::getPersistentUiState() const
@@ -360,11 +485,30 @@ bool LfpLatencyProcessor::startAcquisition()
     eventReceived.store(false, std::memory_order_release);
     std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
     currentSweepSignedTrackId.store(0, std::memory_order_release);
+
+    observedTriggerPeakAbs.store(-1.0f, std::memory_order_relaxed);
+    acquisitionActive.store(true, std::memory_order_release);
+
+    const bool isAnalog = (triggerSourceMode.load(std::memory_order_relaxed) == static_cast<int>(TriggerSourceMode::AnalogThreshold));
+    const auto prevState = static_cast<TriggerCalibrationState>(triggerCalibrationState.load(std::memory_order_acquire));
+    if (isAnalog && (autoCalibrateTriggerOnStart.load(std::memory_order_relaxed) || prevState == TriggerCalibrationState::Armed))
+    {
+        triggerCalibrationProgress.store(0.0f, std::memory_order_relaxed);
+        triggerCalibrationResetRequested.store(true, std::memory_order_release);
+        triggerCalibrationState.store(static_cast<int>(TriggerCalibrationState::SamplingNoise), std::memory_order_release);
+    }
+    else if (prevState == TriggerCalibrationState::SamplingNoise || prevState == TriggerCalibrationState::Armed)
+    {
+        triggerCalibrationResetRequested.store(false, std::memory_order_release);
+        triggerCalibrationProgress.store(0.0f, std::memory_order_relaxed);
+        triggerCalibrationState.store(static_cast<int>(TriggerCalibrationState::Idle), std::memory_order_release);
+    }
     return true;
 }
 
 bool LfpLatencyProcessor::stopAcquisition()
 {
+    acquisitionActive.store(false, std::memory_order_release);
     sweepActive = false;
     fifoIndex = 0;
     currentSample = 0;
@@ -374,6 +518,14 @@ bool LfpLatencyProcessor::stopAcquisition()
     eventReceived.store(false, std::memory_order_release);
     std::fill(currentSweepSigned.begin(), currentSweepSigned.end(), 0.0f);
     currentSweepSignedTrackId.store(0, std::memory_order_release);
+
+    const auto prevState = static_cast<TriggerCalibrationState>(triggerCalibrationState.load(std::memory_order_acquire));
+    if (prevState == TriggerCalibrationState::SamplingNoise)
+    {
+        triggerCalibrationResetRequested.store(false, std::memory_order_release);
+        triggerCalibrationProgress.store(0.0f, std::memory_order_relaxed);
+        triggerCalibrationState.store(static_cast<int>(TriggerCalibrationState::Idle), std::memory_order_release);
+    }
     return true;
 }
 
@@ -1146,8 +1298,114 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
     }
 
     const int refractorySamples = std::max(1, static_cast<int>(std::llround(dataSr * static_cast<double>(triggerRefractoryMs.load(std::memory_order_relaxed)) / 1000.0)));
-    const float stimThresh = stimulus_threshold.load(std::memory_order_relaxed);
+    float stimThresh = stimulus_threshold.load(std::memory_order_relaxed);
     const float *bufPtr = buffer.getReadPointer(dataIdx);
+
+    bool suppressAnalogTriggers = false;
+    if (trigMode == static_cast<int>(TriggerSourceMode::AnalogThreshold) && bufPtr_pulses != nullptr)
+    {
+        const int trigNSamples = (trigStreamId == dataStreamId)
+                                     ? dataNSamples
+                                     : std::min(static_cast<int>(getNumSamplesInBlock(trigStreamId)), buffer.getNumSamples());
+        double trigSr = dataSr;
+        if (trigStreamId != dataStreamId && trigStream != nullptr)
+        {
+            const double rawTrigSr = static_cast<double>(trigStream->getSampleRate());
+            trigSr = (std::isfinite(rawTrigSr) && rawTrigSr > 0.0) ? rawTrigSr : 30000.0;
+        }
+
+        const bool isSamplingNoise = (triggerCalibrationState.load(std::memory_order_acquire) == static_cast<int>(TriggerCalibrationState::SamplingNoise));
+        if (isSamplingNoise)
+        {
+            suppressAnalogTriggers = true;
+            if (triggerCalibrationResetRequested.exchange(false, std::memory_order_acq_rel))
+            {
+                calSampleCount = 0;
+                calAbsMean = 0.0;
+                calAbsM2 = 0.0;
+                calNoisePeakAbs = 0.0;
+            }
+
+            const float durSec = triggerCalibrationDurationSec.load(std::memory_order_relaxed);
+            const int64_t targetSamples = std::max<int64_t>(1, static_cast<int64_t>(std::llround(trigSr * static_cast<double>(durSec))));
+
+            for (int m = 0; m < trigNSamples; ++m)
+            {
+                const float sample = bufPtr_pulses[m];
+                if (!std::isfinite(sample))
+                {
+                    continue;
+                }
+                const double absVal = std::abs(static_cast<double>(sample));
+                ++calSampleCount;
+                const double delta = absVal - calAbsMean;
+                calAbsMean += delta / static_cast<double>(calSampleCount);
+                const double delta2 = absVal - calAbsMean;
+                calAbsM2 += delta * delta2;
+                if (absVal > calNoisePeakAbs)
+                {
+                    calNoisePeakAbs = absVal;
+                }
+            }
+
+            const float progress = std::clamp(static_cast<float>(calSampleCount) / static_cast<float>(targetSamples), 0.0f, 1.0f);
+            triggerCalibrationProgress.store(progress, std::memory_order_relaxed);
+
+            if (calSampleCount >= targetSamples)
+            {
+                const double calAbsStd = (calSampleCount > 1)
+                                             ? std::sqrt(std::max(0.0, calAbsM2 / static_cast<double>(calSampleCount - 1)))
+                                             : 0.0;
+                const double noiseBound = std::max(calNoisePeakAbs * 1.5, calAbsMean + 8.0 * calAbsStd);
+                const float calibratedThresh = std::clamp(static_cast<float>(std::max(0.05, noiseBound)), 0.01f, 100000.0f);
+                const float initialMax = computeNiceTriggerMax(std::max({calibratedThresh * 6.0f,
+                                                                         static_cast<float>(calNoisePeakAbs) * 10.0f,
+                                                                         5.0f}));
+
+                stimThresh = calibratedThresh;
+                stimulus_threshold.store(calibratedThresh, std::memory_order_relaxed);
+                suggestedTriggerMax.store(initialMax, std::memory_order_relaxed);
+                lastTriggerNoisePeakAbs.store(static_cast<float>(calNoisePeakAbs), std::memory_order_relaxed);
+                lastTriggerNoiseStdAbs.store(static_cast<float>(calAbsStd), std::memory_order_relaxed);
+                observedTriggerPeakAbs.store(static_cast<float>(calNoisePeakAbs), std::memory_order_relaxed);
+                triggerCalibrationProgress.store(1.0f, std::memory_order_relaxed);
+                triggerCalibrationState.store(static_cast<int>(TriggerCalibrationState::Completed), std::memory_order_release);
+                triggerCalibrationRevision.fetch_add(1, std::memory_order_acq_rel);
+                bumpStateRevision();
+            }
+        }
+        else if (trigNSamples > 0)
+        {
+            float blockMaxAbs = -1.0f;
+            for (int m = 0; m < trigNSamples; ++m)
+            {
+                const float sample = bufPtr_pulses[m];
+                if (std::isfinite(sample))
+                {
+                    const float absVal = std::abs(sample);
+                    if (absVal > blockMaxAbs)
+                    {
+                        blockMaxAbs = absVal;
+                    }
+                }
+            }
+
+            if (blockMaxAbs >= 0.0f)
+            {
+                const float prevPeak = observedTriggerPeakAbs.load(std::memory_order_relaxed);
+                if (prevPeak < 0.0f || blockMaxAbs > prevPeak)
+                {
+                    observedTriggerPeakAbs.store(blockMaxAbs, std::memory_order_relaxed);
+                }
+                const float currentMax = suggestedTriggerMax.load(std::memory_order_relaxed);
+                const float neededMax = blockMaxAbs * 1.25f;
+                if (neededMax > currentMax)
+                {
+                    suggestedTriggerMax.store(computeNiceTriggerMax(neededMax), std::memory_order_relaxed);
+                }
+            }
+        }
+    }
 
     std::array<int, 32> mappedTriggerSamples{};
     size_t numMappedTriggers = 0;
@@ -1170,7 +1428,7 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
             numPendingTtlTriggers = static_cast<size_t>(uniqueEnd - pendingTtlTriggerSamples.data());
         }
     }
-    else if (trigStreamId != dataStreamId)
+    else if (!suppressAnalogTriggers && trigStreamId != dataStreamId)
     {
         const int trigNSamples = std::min(static_cast<int>(getNumSamplesInBlock(trigStreamId)), buffer.getNumSamples());
         const int64_t trigBlockStartSample = getFirstSampleNumberForBlock(trigStreamId);
@@ -1237,7 +1495,10 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
 
         if (!useTrigList)
         {
-            triggeredHere = (std::abs(bufPtr_pulses[n]) > stimThresh && refractorySamplesRemaining == 0);
+            if (!suppressAnalogTriggers)
+            {
+                triggeredHere = (std::abs(bufPtr_pulses[n]) > stimThresh && refractorySamplesRemaining == 0);
+            }
         }
         else
         {
@@ -1469,6 +1730,8 @@ void LfpLatencyProcessor::saveCustomParametersToXml(XmlElement *parentElement)
     settingsXml->setAttribute("triggerMode", getTriggerSourceMode());
     settingsXml->setAttribute("triggerTtlLine", getTriggerTtlLine());
     settingsXml->setAttribute("triggerThreshold", static_cast<double>(getTriggerThreshold()));
+    settingsXml->setAttribute("triggerThresholdMax", static_cast<double>(getSuggestedTriggerMax()));
+    settingsXml->setAttribute("autoCalibrateTriggerOnStart", getAutoCalibrateTriggerOnStart() ? 1 : 0);
     settingsXml->setAttribute("triggerRefractoryMs", static_cast<double>(getTriggerRefractoryMs()));
     settingsXml->setAttribute("artifactBlankingMs", static_cast<double>(getArtifactBlankingMs()));
     settingsXml->setAttribute("trackingIncreaseRate", static_cast<double>(trackingIncreaseRate.load(std::memory_order_relaxed)));
@@ -1530,6 +1793,14 @@ void LfpLatencyProcessor::loadCustomParametersFromXml(XmlElement *customParamsXm
         if (settingsXml->hasAttribute("triggerThreshold"))
         {
             setTriggerThreshold(static_cast<float>(settingsXml->getDoubleAttribute("triggerThreshold", 2.5)));
+        }
+        if (settingsXml->hasAttribute("triggerThresholdMax"))
+        {
+            setSuggestedTriggerMax(static_cast<float>(settingsXml->getDoubleAttribute("triggerThresholdMax", 150.0)));
+        }
+        if (settingsXml->hasAttribute("autoCalibrateTriggerOnStart"))
+        {
+            setAutoCalibrateTriggerOnStart(settingsXml->getIntAttribute("autoCalibrateTriggerOnStart", 1) != 0);
         }
         if (settingsXml->hasAttribute("triggerRefractoryMs"))
         {

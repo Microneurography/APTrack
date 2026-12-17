@@ -34,11 +34,11 @@
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
 
 class LfpLatencyLabelTextEditor;
-class LfpLatencyLabelSlider;
 class LfpLatencyProcessorVisualizerContentComponent;
 
 class LfpLatencyRightMiddlePanel : public Component,
-                                   public Slider::Listener
+                                   public Slider::Listener,
+                                   public Button::Listener
 {
 public:
     LfpLatencyRightMiddlePanel(LfpLatencyProcessorVisualizerContentComponent *content);
@@ -46,6 +46,7 @@ public:
 
     void resized() override;
     void sliderValueChanged(Slider *slider) override;
+    void buttonClicked(Button *button) override;
 
     /* Just pass in the value string, " ms" will be auto added. */
     void setROISpikeLatencyText(const String &newText);
@@ -55,7 +56,12 @@ public:
 
     double getTriggerThresholdValue() const;
     void setTriggerThresholdValue(double val, juce::NotificationType notification = juce::dontSendNotification);
+    void setTriggerThresholdRange(double minVal, double maxVal);
     void setTriggerThresholdEnabled(bool enabled);
+    bool isTriggerThresholdDragging() const;
+
+    void setAutoCalibrateOnStart(bool enabled, juce::NotificationType notification = juce::dontSendNotification);
+    void setTriggerCalibrationStatus(const TriggerCalibrationSnapshot &snap, bool isDigitalTtl);
 
     float getRefractoryMsValue() const;
     void setRefractoryMsValue(float ms, juce::NotificationType notification = juce::dontSendNotification);
@@ -64,13 +70,20 @@ public:
     void setArtifactBlankingMsValue(float ms, juce::NotificationType notification = juce::dontSendNotification);
 
     std::function<void(float)> onTriggerThresholdChanged;
+    std::function<void()> onSampleNoiseClicked;
+    std::function<void(bool)> onAutoCalibrateOnStartChanged;
     std::function<void(float)> onRefractoryMsChanged;
     std::function<void(float)> onArtifactBlankingMsChanged;
 
 private:
     ScopedPointer<LfpLatencyLabelTextEditor> ROISpikeLatency;
     ScopedPointer<LfpLatencyLabelTextEditor> ROISpikeMagnitude;
-    ScopedPointer<LfpLatencyLabelSlider> triggerThreshold;
+
+    std::unique_ptr<Label> triggerThresholdLabel;
+    std::unique_ptr<Slider> triggerThresholdSlider;
+    std::unique_ptr<TextButton> sampleNoiseButton;
+    std::unique_ptr<ToggleButton> autoCalOnStartToggle;
+    std::unique_ptr<Label> triggerStatsLabel;
 
     std::unique_ptr<Label> refractoryLabel;
     std::unique_ptr<Slider> refractorySlider;
