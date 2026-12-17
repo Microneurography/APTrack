@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -129,6 +130,36 @@ struct PersistentUiState
     float stimulusVoltageMin = 0.5f;
     float stimulusVoltageMax = 10.0f;
     int stimuli = 4;
+};
+
+enum class AuxColorMapId : int
+{
+    Viridis = 0,
+    Inferno = 1,
+    CoolWarm = 2,
+    Gray = 3
+};
+
+struct AuxChannelConfig
+{
+    int channelIndex = 0;
+    juce::String label;
+    bool visible = true;
+    float minValue = 0.0f;
+    float maxValue = 5.0f;
+    float offset = 0.0f;          // subtracted from raw sample before multiplying
+    float scale = 1.0f;           // multiplier applied after subtracting offset: (raw - offset) * scale
+    juce::String units;           // optional display units (e.g. "C", "mA", "V")
+    int colorMapId = static_cast<int>(AuxColorMapId::Viridis);
+};
+
+struct AuxChannelRowSnapshot
+{
+    int index = 0;
+    AuxChannelConfig config{};
+    juce::String resolvedName;
+    std::vector<float> values; // indexed by trackAge (0 = latest / "Now"), NaN if unavailable
+    float latestValue = std::numeric_limits<float>::quiet_NaN();
 };
 
 struct WaveformSnapshot
@@ -326,6 +357,18 @@ public:
     uint64_t getStateRevision() const;
     void bumpStateRevision();
 
+    static constexpr int kMaxAuxChannels = 8;
+    bool getShowAuxChannelBar() const;
+    void setShowAuxChannelBar(bool show);
+    std::vector<AuxChannelConfig> getAuxChannelConfigs() const;
+    int getAuxChannelCount() const;
+    int addAuxChannel(const AuxChannelConfig &cfg);
+    void removeAuxChannel(int index);
+    void updateAuxChannel(int index, const AuxChannelConfig &cfg);
+    bool computeAuxChannelAutoScale(int index, int maxTrackAge, float &outMin, float &outMax) const;
+    std::vector<AuxChannelRowSnapshot> getAuxChannelSnapshots(int maxTrackAge, bool onlyVisible = true) const;
+    juce::String getContinuousChannelDisplayName(int channelIndex) const;
+
     bool getUnitWaveformSnapshot(int groupIndex, WaveformSnapshot &out) const;
     bool getLiveRoiWaveformSnapshot(int centerSample, int halfWindow, WaveformSnapshot &out) const;
     void resetUnitWaveformRing(int groupIndex);
@@ -496,6 +539,21 @@ private:
     mutable std::mutex persistentState_mutex;
     PersistentUiState persistentUiState;
     std::atomic<uint64_t> stateRevision{0};
+
+    struct AuxChannelEntry
+    {
+        AuxChannelConfig config{};
+        int storageSlot = -1;
+    };
+
+    static AuxChannelConfig sanitizeAuxChannelConfig(const AuxChannelConfig &cfg);
+
+    std::atomic<bool> showAuxChannelBar{true};
+    mutable std::mutex auxChannels_mutex;
+    std::vector<AuxChannelEntry> auxChannels;
+    std::array<std::atomic<int>, kMaxAuxChannels> auxSlotChannelIndices{};
+    std::array<std::atomic<uint32_t>, kMaxAuxChannels> auxSlotValidFromTrack{};
+    std::array<std::array<float, DATA_CACHE_SIZE_TRACKS>, kMaxAuxChannels> auxChannelValues{};
 
     std::mutex messageQueue_mutex;
     std::queue<String> messages;

@@ -178,6 +178,42 @@ inline juce::Colour sampleColorMap(int colorMapId, float normalizedLevel, float 
     }
 }
 
+inline const std::array<juce::Colour, 256> &getCoolWarmLut()
+{
+    static constexpr std::array<aptrack_detail::RgbStop, 7> kStops = {{
+        {33, 102, 172},
+        {67, 147, 195},
+        {146, 197, 222},
+        {247, 247, 247},
+        {244, 165, 130},
+        {214, 96, 77},
+        {178, 24, 43}
+    }};
+    static const std::array<juce::Colour, 256> kLut = aptrack_detail::buildLinearColourLut(kStops);
+    return kLut;
+}
+
+inline juce::Colour sampleAuxColorMap(int colorMapId, float normalizedLevel)
+{
+    const float safeLevel = std::isfinite(normalizedLevel) ? normalizedLevel : 0.0f;
+    const float level = std::clamp(safeLevel, 0.0f, 1.0f);
+    const size_t lutIndex = static_cast<size_t>(std::clamp(static_cast<int>(std::lround(level * 255.0f)), 0, 255));
+
+    switch (colorMapId)
+    {
+    case 0: // Viridis
+        return getViridisLut()[lutIndex];
+    case 1: // Inferno
+        return getInfernoLut()[lutIndex];
+    case 2: // CoolWarm (Thermal)
+        return getCoolWarmLut()[lutIndex];
+    case 3: // Gray
+        return juce::Colour::fromFloatRGBA(level, level, level, 1.0f);
+    default:
+        return getViridisLut()[lutIndex];
+    }
+}
+
 inline double chooseNiceTickStepMs(double visibleSpanMs, int availableHeightPx)
 {
     if (visibleSpanMs <= 0.0 || availableHeightPx <= 0)

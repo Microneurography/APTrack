@@ -63,6 +63,14 @@ LfpLatencyProcessor::LfpLatencyProcessor()
 {
     pulsePalController = std::make_unique<ppController>(this);
     spikeGroups.reserve(100);
+
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    for (int s = 0; s < kMaxAuxChannels; ++s)
+    {
+        auxSlotChannelIndices[static_cast<size_t>(s)].store(-1, std::memory_order_relaxed);
+        auxSlotValidFromTrack[static_cast<size_t>(s)].store(0, std::memory_order_relaxed);
+        auxChannelValues[static_cast<size_t>(s)].fill(nanVal);
+    }
 }
 
 LfpLatencyProcessor::~LfpLatencyProcessor()
@@ -346,6 +354,279 @@ uint64_t LfpLatencyProcessor::getStateRevision() const
 void LfpLatencyProcessor::bumpStateRevision()
 {
     stateRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+AuxChannelConfig LfpLatencyProcessor::sanitizeAuxChannelConfig(const AuxChannelConfig &cfg)
+{
+    AuxChannelConfig out = cfg;
+    out.channelIndex = std::max(0, cfg.channelIndex);
+    out.label = cfg.label.trim().substring(0, 24);
+    out.minValue = std::isfinite(cfg.minValue) ? cfg.minValue : 0.0f;
+    out.maxValue = std::isfinite(cfg.maxValue) ? cfg.maxValue : 5.0f;
+    if (out.minValue > out.maxValue)
+    {
+        std::swap(out.minValue, out.maxValue);
+    }
+    if (std::abs(out.maxValue - out.minValue) < 1e-6f)
+    {
+        out.maxValue = out.minValue + 1.0f;
+    }
+    out.offset = std::isfinite(cfg.offset) ? cfg.offset : 0.0f;
+    out.scale = (std::isfinite(cfg.scale) && std::abs(cfg.scale) >= 1e-9f) ? cfg.scale : 1.0f;
+    out.units = cfg.units.trim().substring(0, 12);
+    out.colorMapId = std::clamp(cfg.colorMapId,
+                                static_cast<int>(AuxColorMapId::Viridis),
+                                static_cast<int>(AuxColorMapId::Gray));
+    return out;
+}
+
+bool LfpLatencyProcessor::getShowAuxChannelBar() const
+{
+    return showAuxChannelBar.load(std::memory_order_relaxed);
+}
+
+void LfpLatencyProcessor::setShowAuxChannelBar(bool show)
+{
+    showAuxChannelBar.store(show, std::memory_order_relaxed);
+}
+
+std::vector<AuxChannelConfig> LfpLatencyProcessor::getAuxChannelConfigs() const
+{
+    const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+    std::vector<AuxChannelConfig> out;
+    out.reserve(auxChannels.size());
+    for (const auto &entry : auxChannels)
+    {
+        out.push_back(entry.config);
+    }
+    return out;
+}
+
+int LfpLatencyProcessor::getAuxChannelCount() const
+{
+    const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+    return static_cast<int>(auxChannels.size());
+}
+
+int LfpLatencyProcessor::addAuxChannel(const AuxChannelConfig &cfg)
+{
+    const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+    if (static_cast<int>(auxChannels.size()) >= kMaxAuxChannels)
+    {
+        return -1;
+    }
+
+    std::array<bool, kMaxAuxChannels> used{};
+    for (const auto &entry : auxChannels)
+    {
+        if (entry.storageSlot >= 0 && entry.storageSlot < kMaxAuxChannels)
+        {
+            used[static_cast<size_t>(entry.storageSlot)] = true;
+        }
+    }
+
+    int freeSlot = -1;
+    for (int s = 0; s < kMaxAuxChannels; ++s)
+    {
+        if (!used[static_cast<size_t>(s)])
+        {
+            freeSlot = s;
+            break;
+        }
+    }
+    if (freeSlot < 0)
+    {
+        return -1;
+    }
+
+    AuxChannelEntry entry;
+    entry.config = sanitizeAuxChannelConfig(cfg);
+    entry.storageSlot = freeSlot;
+
+    const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+    auxSlotValidFromTrack[static_cast<size_t>(freeSlot)].store(ct + 1, std::memory_order_release);
+    auxSlotChannelIndices[static_cast<size_t>(freeSlot)].store(entry.config.channelIndex, std::memory_order_release);
+
+    auxChannels.push_back(std::move(entry));
+    return static_cast<int>(auxChannels.size()) - 1;
+}
+
+void LfpLatencyProcessor::removeAuxChannel(int index)
+{
+    const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+    if (index < 0 || static_cast<size_t>(index) >= auxChannels.size())
+    {
+        return;
+    }
+
+    const int slot = auxChannels[static_cast<size_t>(index)].storageSlot;
+    if (slot >= 0 && slot < kMaxAuxChannels)
+    {
+        auxSlotChannelIndices[static_cast<size_t>(slot)].store(-1, std::memory_order_release);
+    }
+    auxChannels.erase(auxChannels.begin() + index);
+}
+
+void LfpLatencyProcessor::updateAuxChannel(int index, const AuxChannelConfig &cfg)
+{
+    const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+    if (index < 0 || static_cast<size_t>(index) >= auxChannels.size())
+    {
+        return;
+    }
+
+    auto &entry = auxChannels[static_cast<size_t>(index)];
+    const AuxChannelConfig sanitized = sanitizeAuxChannelConfig(cfg);
+    const bool channelChanged = (sanitized.channelIndex != entry.config.channelIndex);
+    entry.config = sanitized;
+
+    if (channelChanged && entry.storageSlot >= 0 && entry.storageSlot < kMaxAuxChannels)
+    {
+        const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+        auxSlotValidFromTrack[static_cast<size_t>(entry.storageSlot)].store(ct + 1, std::memory_order_release);
+        auxSlotChannelIndices[static_cast<size_t>(entry.storageSlot)].store(sanitized.channelIndex, std::memory_order_release);
+    }
+}
+
+juce::String LfpLatencyProcessor::getContinuousChannelDisplayName(int channelIndex) const
+{
+    if (channelIndex >= 0 && channelIndex < getTotalContinuousChannels())
+    {
+        if (const ContinuousChannel *ch = getContinuousChannel(channelIndex))
+        {
+            const juce::String name = ch->getName().trim();
+            if (name.isNotEmpty())
+            {
+                return name;
+            }
+        }
+    }
+    return "Ch " + juce::String(std::max(0, channelIndex) + 1);
+}
+
+bool LfpLatencyProcessor::computeAuxChannelAutoScale(int index, int maxTrackAge, float &outMin, float &outMax) const
+{
+    const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+    if (index < 0 || static_cast<size_t>(index) >= auxChannels.size())
+    {
+        return false;
+    }
+
+    const auto &entry = auxChannels[static_cast<size_t>(index)];
+    const int storageSlot = entry.storageSlot;
+    if (storageSlot < 0 || storageSlot >= kMaxAuxChannels)
+    {
+        return false;
+    }
+
+    const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+    const uint32_t validFrom = auxSlotValidFromTrack[static_cast<size_t>(storageSlot)].load(std::memory_order_acquire);
+    const int count = std::clamp(maxTrackAge, 1, DATA_CACHE_SIZE_TRACKS);
+
+    float minV = std::numeric_limits<float>::infinity();
+    float maxV = -std::numeric_limits<float>::infinity();
+    bool found = false;
+
+    for (int age = 0; age < count; ++age)
+    {
+        if (ct == 0 || static_cast<uint32_t>(age) >= ct)
+        {
+            break;
+        }
+        const uint32_t trackNum = ct - static_cast<uint32_t>(age);
+        if (trackNum < validFrom)
+        {
+            break;
+        }
+        const float rawV = auxChannelValues[static_cast<size_t>(storageSlot)][trackNum % DATA_CACHE_SIZE_TRACKS];
+        if (std::isfinite(rawV))
+        {
+            const float v = (rawV - entry.config.offset) * entry.config.scale;
+            if (std::isfinite(v))
+            {
+                minV = std::min(minV, v);
+                maxV = std::max(maxV, v);
+                found = true;
+            }
+        }
+    }
+
+    if (!found)
+    {
+        return false;
+    }
+
+    if (std::abs(maxV - minV) < 1e-4f)
+    {
+        const float pad = std::max(0.5f, std::abs(minV) * 0.1f);
+        outMin = minV - pad;
+        outMax = maxV + pad;
+    }
+    else
+    {
+        const float pad = (maxV - minV) * 0.05f;
+        outMin = minV - pad;
+        outMax = maxV + pad;
+    }
+    return true;
+}
+
+std::vector<AuxChannelRowSnapshot> LfpLatencyProcessor::getAuxChannelSnapshots(int maxTrackAge, bool onlyVisible) const
+{
+    std::vector<AuxChannelRowSnapshot> out;
+    const int count = std::clamp(maxTrackAge, 1, DATA_CACHE_SIZE_TRACKS);
+    const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+
+    const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+    out.reserve(auxChannels.size());
+
+    for (size_t idx = 0; idx < auxChannels.size(); ++idx)
+    {
+        const auto &entry = auxChannels[idx];
+        if (onlyVisible && !entry.config.visible)
+        {
+            continue;
+        }
+
+        AuxChannelRowSnapshot row;
+        row.index = static_cast<int>(idx);
+        row.config = entry.config;
+        row.resolvedName = entry.config.label.isNotEmpty()
+                               ? entry.config.label
+                               : getContinuousChannelDisplayName(entry.config.channelIndex);
+        row.values.assign(static_cast<size_t>(count), nanVal);
+        row.latestValue = nanVal;
+
+        const int storageSlot = entry.storageSlot;
+        if (storageSlot >= 0 && storageSlot < kMaxAuxChannels && ct > 0)
+        {
+            const uint32_t validFrom = auxSlotValidFromTrack[static_cast<size_t>(storageSlot)].load(std::memory_order_acquire);
+            for (int age = 0; age < count; ++age)
+            {
+                if (static_cast<uint32_t>(age) >= ct)
+                {
+                    break;
+                }
+                const uint32_t trackNum = ct - static_cast<uint32_t>(age);
+                if (trackNum < validFrom)
+                {
+                    break;
+                }
+                const float rawV = auxChannelValues[static_cast<size_t>(storageSlot)][trackNum % DATA_CACHE_SIZE_TRACKS];
+                const float v = std::isfinite(rawV) ? ((rawV - entry.config.offset) * entry.config.scale) : nanVal;
+                row.values[static_cast<size_t>(age)] = v;
+                if (age == 0 && std::isfinite(v))
+                {
+                    row.latestValue = v;
+                }
+            }
+        }
+
+        out.push_back(std::move(row));
+    }
+
+    return out;
 }
 
 bool LfpLatencyProcessor::getUnitWaveformSnapshot(int groupIndex, WaveformSnapshot &out) const
@@ -1552,6 +1833,56 @@ void LfpLatencyProcessor::process(AudioSampleBuffer &buffer)
             dataCacheTriggerTimestampsSec[slot] = trigTsSec;
             dataCacheSampleRates[slot] = dataSr;
             dataCacheStreamIds[slot] = dataStreamId;
+
+            const float nanVal = std::numeric_limits<float>::quiet_NaN();
+            for (int auxSlot = 0; auxSlot < kMaxAuxChannels; ++auxSlot)
+            {
+                const int auxChIdx = auxSlotChannelIndices[static_cast<size_t>(auxSlot)].load(std::memory_order_relaxed);
+                if (auxChIdx < 0)
+                {
+                    continue;
+                }
+
+                float sampledVal = nanVal;
+                if (auxChIdx < numChannels)
+                {
+                    const ContinuousChannel *auxChan = getContinuousChannel(auxChIdx);
+                    const float *auxPtr = buffer.getReadPointer(auxChIdx);
+                    if (auxChan != nullptr && auxPtr != nullptr)
+                    {
+                        const uint16_t auxStreamId = auxChan->getStreamId();
+                        if (auxStreamId == dataStreamId)
+                        {
+                            sampledVal = auxPtr[n];
+                        }
+                        else
+                        {
+                            const int auxNSamples = std::min(static_cast<int>(getNumSamplesInBlock(auxStreamId)), buffer.getNumSamples());
+                            if (auxNSamples > 0)
+                            {
+                                int auxM = 0;
+                                const double auxBlockStartTs = getFirstTimestampForBlock(auxStreamId);
+                                const DataStream *auxStream = getDataStream(auxStreamId);
+                                const double rawAuxSr = (auxStream != nullptr) ? static_cast<double>(auxStream->getSampleRate()) : 0.0;
+                                const double auxSr = (std::isfinite(rawAuxSr) && rawAuxSr > 0.0) ? rawAuxSr : dataSr;
+
+                                if (auxBlockStartTs >= 0.0 && trigTsSec >= 0.0)
+                                {
+                                    auxM = static_cast<int>(std::llround((trigTsSec - auxBlockStartTs) * auxSr));
+                                }
+                                else
+                                {
+                                    auxM = static_cast<int>((static_cast<int64_t>(n) * auxNSamples) / std::max(1, dataNSamples));
+                                }
+                                auxM = std::clamp(auxM, 0, auxNSamples - 1);
+                                sampledVal = auxPtr[auxM];
+                            }
+                        }
+                    }
+                }
+                auxChannelValues[static_cast<size_t>(auxSlot)][slot] = sampledVal;
+            }
+
             currentSweepSignedTrackId.store(ct, std::memory_order_release);
             currentTrack.store(ct, std::memory_order_release);
         }
@@ -1752,16 +2083,37 @@ void LfpLatencyProcessor::saveCustomParametersToXml(XmlElement *parentElement)
     settingsXml->setAttribute("stimuli", uiState.stimuli);
 
     XmlElement *groupsXml = parentElement->createNewChildElement("SPIKE_GROUPS");
-    const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
-    for (const auto &sg : spikeGroups)
     {
-        XmlElement *groupEl = groupsXml->createNewChildElement("GROUP");
-        groupEl->setAttribute("latency", sg.templateSpike.spikeSampleLatency);
-        groupEl->setAttribute("windowSize", sg.templateSpike.windowSize);
-        groupEl->setAttribute("threshold", static_cast<double>(sg.templateSpike.threshold));
-        groupEl->setAttribute("isActive", sg.isActive ? 1 : 0);
-        groupEl->setAttribute("isTracking", sg.isTracking ? 1 : 0);
-        groupEl->setAttribute("stimulusVoltage50pct", static_cast<double>(sg.stimulusVoltage50pct));
+        const std::lock_guard<std::mutex> lock(spikeGroups_mutex);
+        for (const auto &sg : spikeGroups)
+        {
+            XmlElement *groupEl = groupsXml->createNewChildElement("GROUP");
+            groupEl->setAttribute("latency", sg.templateSpike.spikeSampleLatency);
+            groupEl->setAttribute("windowSize", sg.templateSpike.windowSize);
+            groupEl->setAttribute("threshold", static_cast<double>(sg.templateSpike.threshold));
+            groupEl->setAttribute("isActive", sg.isActive ? 1 : 0);
+            groupEl->setAttribute("isTracking", sg.isTracking ? 1 : 0);
+            groupEl->setAttribute("stimulusVoltage50pct", static_cast<double>(sg.stimulusVoltage50pct));
+        }
+    }
+
+    XmlElement *auxXml = parentElement->createNewChildElement("AUX_CHANNELS");
+    auxXml->setAttribute("show", getShowAuxChannelBar() ? 1 : 0);
+    {
+        const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+        for (const auto &entry : auxChannels)
+        {
+            XmlElement *chEl = auxXml->createNewChildElement("CHANNEL");
+            chEl->setAttribute("channelIndex", entry.config.channelIndex);
+            chEl->setAttribute("label", entry.config.label);
+            chEl->setAttribute("visible", entry.config.visible ? 1 : 0);
+            chEl->setAttribute("minValue", static_cast<double>(entry.config.minValue));
+            chEl->setAttribute("maxValue", static_cast<double>(entry.config.maxValue));
+            chEl->setAttribute("offset", static_cast<double>(entry.config.offset));
+            chEl->setAttribute("scale", static_cast<double>(entry.config.scale));
+            chEl->setAttribute("units", entry.config.units);
+            chEl->setAttribute("colorMapId", entry.config.colorMapId);
+        }
     }
 }
 
@@ -1922,6 +2274,49 @@ void LfpLatencyProcessor::loadCustomParametersFromXml(XmlElement *customParamsXm
             sg.stimulusVoltage50pct = std::isfinite(v50) ? v50 : -1.0f;
 
             spikeGroups.push_back(std::move(sg));
+        }
+    }
+
+    if (XmlElement *auxXml = customParamsXml->getChildByName("AUX_CHANNELS"))
+    {
+        setShowAuxChannelBar(auxXml->getBoolAttribute("show", true));
+
+        const std::lock_guard<std::mutex> lock(auxChannels_mutex);
+        auxChannels.clear();
+        for (int s = 0; s < kMaxAuxChannels; ++s)
+        {
+            auxSlotChannelIndices[static_cast<size_t>(s)].store(-1, std::memory_order_release);
+        }
+
+        const uint32_t ct = currentTrack.load(std::memory_order_acquire);
+        int nextSlot = 0;
+        for (auto *chEl : auxXml->getChildWithTagNameIterator("CHANNEL"))
+        {
+            if (nextSlot >= kMaxAuxChannels)
+            {
+                break;
+            }
+
+            AuxChannelConfig cfg;
+            cfg.channelIndex = std::max(0, chEl->getIntAttribute("channelIndex", 0));
+            cfg.label = chEl->getStringAttribute("label", "");
+            cfg.visible = chEl->getBoolAttribute("visible", true);
+            cfg.minValue = static_cast<float>(chEl->getDoubleAttribute("minValue", 0.0));
+            cfg.maxValue = static_cast<float>(chEl->getDoubleAttribute("maxValue", 5.0));
+            cfg.offset = static_cast<float>(chEl->getDoubleAttribute("offset", 0.0));
+            cfg.scale = static_cast<float>(chEl->getDoubleAttribute("scale", 1.0));
+            cfg.units = chEl->getStringAttribute("units", "");
+            cfg.colorMapId = chEl->getIntAttribute("colorMapId", static_cast<int>(AuxColorMapId::Viridis));
+
+            AuxChannelEntry entry;
+            entry.config = sanitizeAuxChannelConfig(cfg);
+            entry.storageSlot = nextSlot;
+
+            auxSlotValidFromTrack[static_cast<size_t>(nextSlot)].store(ct + 1, std::memory_order_release);
+            auxSlotChannelIndices[static_cast<size_t>(nextSlot)].store(entry.config.channelIndex, std::memory_order_release);
+
+            auxChannels.push_back(std::move(entry));
+            ++nextSlot;
         }
     }
 

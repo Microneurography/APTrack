@@ -138,6 +138,431 @@ void styleDarkTextEditor(TextEditor &ed)
     ed.setColour(TextEditor::focusedOutlineColourId, juce::Colour(0xff6b8afd));
     ed.setColour(TextEditor::highlightColourId, juce::Colour(0xff3d6fa5));
 }
+
+class AuxChannelsConfigComponent : public DarkCardComponent
+{
+public:
+    AuxChannelsConfigComponent(LfpLatencyProcessor *proc, std::function<void()> onChangedCb)
+        : DarkCardComponent("AuxChannelsConfig"),
+          processor(proc),
+          onChanged(std::move(onChangedCb))
+    {
+        titleLabel = std::make_unique<Label>("AuxTitle", "Aux Channels (at Stimulation)");
+        titleLabel->setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
+        titleLabel->setColour(Label::textColourId, juce::Colour(0xffe8ecf2));
+        addAndMakeVisible(titleLabel.get());
+
+        showBarToggle = std::make_unique<ToggleButton>("Show bar");
+        showBarToggle->setColour(ToggleButton::textColourId, juce::Colour(0xffd0d6e0));
+        showBarToggle->setToggleState(processor ? processor->getShowAuxChannelBar() : true, juce::dontSendNotification);
+        showBarToggle->onClick = [this]()
+        {
+            if (processor != nullptr)
+            {
+                processor->setShowAuxChannelBar(showBarToggle->getToggleState());
+                notifyChanged();
+            }
+        };
+        addAndMakeVisible(showBarToggle.get());
+
+        addButton = std::make_unique<TextButton>("+ Add");
+        addButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2f4a37));
+        addButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+        addButton->onClick = [this]()
+        {
+            if (processor == nullptr)
+            {
+                return;
+            }
+            AuxChannelConfig cfg;
+            cfg.channelIndex = pickDefaultChannelIndex();
+            cfg.visible = true;
+            cfg.minValue = 0.0f;
+            cfg.maxValue = 5.0f;
+            cfg.colorMapId = processor->getAuxChannelCount() % 4;
+            if (processor->addAuxChannel(cfg) >= 0)
+            {
+                processor->setShowAuxChannelBar(true);
+                showBarToggle->setToggleState(true, juce::dontSendNotification);
+                rebuildRows();
+                notifyChanged();
+            }
+        };
+        addAndMakeVisible(addButton.get());
+
+        emptyHintLabel = std::make_unique<Label>(
+            "EmptyHint",
+            "No auxiliary channels configured. Click + Add to display extra channels (e.g. stimulus intensity, thermal probe) below the heatmap.");
+        emptyHintLabel->setFont(juce::Font(juce::FontOptions(11.0f)));
+        emptyHintLabel->setColour(Label::textColourId, juce::Colour(0xff9aa3b2));
+        emptyHintLabel->setJustificationType(juce::Justification::centredLeft);
+        addAndMakeVisible(emptyHintLabel.get());
+
+        rebuildRows();
+    }
+
+    void paint(juce::Graphics &g) override
+    {
+        DarkCardComponent::paint(g);
+
+        g.setColour(juce::Colour(0xff4a4f59));
+        g.drawHorizontalLine(34, 8.0f, static_cast<float>(getWidth() - 8));
+
+        if (!rows.empty())
+        {
+            g.setColour(juce::Colour(0xff9aa3b2));
+            g.setFont(juce::Font(juce::FontOptions(10.0f)));
+            g.drawText("On", 10, 38, 22, 14, juce::Justification::centred, false);
+            g.drawText("Channel", 36, 38, 102, 14, juce::Justification::centredLeft, false);
+            g.drawText("Label", 142, 38, 66, 14, juce::Justification::centredLeft, false);
+            g.drawText("-Offset", 212, 38, 48, 14, juce::Justification::centredLeft, false);
+            g.drawText("xMult", 264, 38, 48, 14, juce::Justification::centredLeft, false);
+            g.drawText("Unit", 316, 38, 42, 14, juce::Justification::centredLeft, false);
+            g.drawText("Min", 362, 38, 48, 14, juce::Justification::centredLeft, false);
+            g.drawText("Max", 414, 38, 48, 14, juce::Justification::centredLeft, false);
+            g.drawText("Scale", 466, 38, 74, 14, juce::Justification::centredLeft, false);
+
+            g.setColour(juce::Colour(0xff7d8594));
+            g.setFont(juce::Font(juce::FontOptions(9.5f)));
+            g.drawText("Value = (raw - offset) * mult   |   Min/Max in converted units",
+                       10, getHeight() - 18, getWidth() - 20, 14, juce::Justification::centredLeft, false);
+        }
+    }
+
+    void resized() override
+    {
+        const int w = getWidth();
+        titleLabel->setBounds(10, 7, 250, 22);
+        addButton->setBounds(w - 64, 7, 54, 22);
+        showBarToggle->setBounds(w - 154, 7, 86, 22);
+
+        if (rows.empty())
+        {
+            emptyHintLabel->setVisible(true);
+            emptyHintLabel->setBounds(12, 42, w - 24, 42);
+            return;
+        }
+
+        emptyHintLabel->setVisible(false);
+        int y = 56;
+        for (auto &row : rows)
+        {
+            row->visibleToggle->setBounds(10, y + 1, 22, 22);
+            row->channelCombo->setBounds(36, y, 102, 24);
+            row->labelEdit->setBounds(142, y, 66, 24);
+            row->offsetEdit->setBounds(212, y, 48, 24);
+            row->scaleEdit->setBounds(264, y, 48, 24);
+            row->unitsEdit->setBounds(316, y, 42, 24);
+            row->minEdit->setBounds(362, y, 48, 24);
+            row->maxEdit->setBounds(414, y, 48, 24);
+            row->colorCombo->setBounds(466, y, 74, 24);
+            row->autoButton->setBounds(544, y, 48, 24);
+            row->removeButton->setBounds(596, y, 30, 24);
+            y += 30;
+        }
+    }
+
+private:
+    struct RowWidgets
+    {
+        std::unique_ptr<ToggleButton> visibleToggle;
+        std::unique_ptr<ComboBox> channelCombo;
+        std::unique_ptr<TextEditor> labelEdit;
+        std::unique_ptr<TextEditor> offsetEdit;
+        std::unique_ptr<TextEditor> scaleEdit;
+        std::unique_ptr<TextEditor> unitsEdit;
+        std::unique_ptr<TextEditor> minEdit;
+        std::unique_ptr<TextEditor> maxEdit;
+        std::unique_ptr<ComboBox> colorCombo;
+        std::unique_ptr<TextButton> autoButton;
+        std::unique_ptr<TextButton> removeButton;
+    };
+
+    int pickDefaultChannelIndex() const
+    {
+        if (processor == nullptr)
+        {
+            return 0;
+        }
+        const int numCh = processor->getTotalContinuousChannels();
+        if (numCh <= 0)
+        {
+            return 0;
+        }
+        const int dataIdx = processor->getDataChannelIndex();
+        const int trigIdx = processor->getTriggerChannelIndex();
+        const auto existing = processor->getAuxChannelConfigs();
+
+        auto isUsed = [&](int idx) -> bool
+        {
+            if (idx == dataIdx || idx == trigIdx)
+            {
+                return true;
+            }
+            for (const auto &c : existing)
+            {
+                if (c.channelIndex == idx)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            if (!isUsed(ch))
+            {
+                return ch;
+            }
+        }
+        return 0;
+    }
+
+    static juce::String formatScaleEdit(float v)
+    {
+        if (!std::isfinite(v))
+        {
+            return "0";
+        }
+        if (std::abs(v - std::round(v)) < 1e-3f)
+        {
+            return juce::String(static_cast<int>(std::lround(v)));
+        }
+        return juce::String(v, 2);
+    }
+
+    void commitRow(size_t rowIdx)
+    {
+        if (processor == nullptr || rowIdx >= rows.size())
+        {
+            return;
+        }
+        const auto &r = rows[rowIdx];
+        AuxChannelConfig cfg;
+        cfg.visible = r->visibleToggle->getToggleState();
+        cfg.channelIndex = std::max(0, r->channelCombo->getSelectedId() - 1);
+        cfg.label = r->labelEdit->getText().trim();
+
+        const double offD = r->offsetEdit->getText().trim().getDoubleValue();
+        const double scaleD = r->scaleEdit->getText().trim().isNotEmpty()
+                                  ? r->scaleEdit->getText().trim().getDoubleValue()
+                                  : 1.0;
+        cfg.offset = std::isfinite(offD) ? static_cast<float>(offD) : 0.0f;
+        cfg.scale = (std::isfinite(scaleD) && std::abs(scaleD) >= 1e-9) ? static_cast<float>(scaleD) : 1.0f;
+        cfg.units = r->unitsEdit->getText().trim();
+
+        const double minD = r->minEdit->getText().trim().getDoubleValue();
+        const double maxD = r->maxEdit->getText().trim().getDoubleValue();
+        cfg.minValue = std::isfinite(minD) ? static_cast<float>(minD) : 0.0f;
+        cfg.maxValue = std::isfinite(maxD) ? static_cast<float>(maxD) : 5.0f;
+        if (cfg.minValue > cfg.maxValue)
+        {
+            std::swap(cfg.minValue, cfg.maxValue);
+        }
+        if (std::abs(cfg.maxValue - cfg.minValue) < 1e-6f)
+        {
+            cfg.maxValue = cfg.minValue + 1.0f;
+        }
+        cfg.colorMapId = std::max(0, r->colorCombo->getSelectedId() - 1);
+
+        processor->updateAuxChannel(static_cast<int>(rowIdx), cfg);
+        r->labelEdit->setTextToShowWhenEmpty(
+            processor->getContinuousChannelDisplayName(cfg.channelIndex),
+            juce::Colour(0xff7d8594));
+        r->offsetEdit->setText(formatScaleEdit(cfg.offset), juce::dontSendNotification);
+        r->scaleEdit->setText(formatScaleEdit(cfg.scale), juce::dontSendNotification);
+        r->unitsEdit->setText(cfg.units, juce::dontSendNotification);
+        r->minEdit->setText(formatScaleEdit(cfg.minValue), juce::dontSendNotification);
+        r->maxEdit->setText(formatScaleEdit(cfg.maxValue), juce::dontSendNotification);
+        notifyChanged();
+    }
+
+    void notifyChanged()
+    {
+        if (onChanged)
+        {
+            onChanged();
+        }
+    }
+
+    void rebuildRows()
+    {
+        for (auto &row : rows)
+        {
+            removeChildComponent(row->visibleToggle.get());
+            removeChildComponent(row->channelCombo.get());
+            removeChildComponent(row->labelEdit.get());
+            removeChildComponent(row->offsetEdit.get());
+            removeChildComponent(row->scaleEdit.get());
+            removeChildComponent(row->unitsEdit.get());
+            removeChildComponent(row->minEdit.get());
+            removeChildComponent(row->maxEdit.get());
+            removeChildComponent(row->colorCombo.get());
+            removeChildComponent(row->autoButton.get());
+            removeChildComponent(row->removeButton.get());
+        }
+        rows.clear();
+
+        const auto configs = processor ? processor->getAuxChannelConfigs() : std::vector<AuxChannelConfig>{};
+        const int numCh = processor ? processor->getTotalContinuousChannels() : 0;
+
+        for (size_t idx = 0; idx < configs.size(); ++idx)
+        {
+            const auto &cfg = configs[idx];
+            auto row = std::make_unique<RowWidgets>();
+
+            row->visibleToggle = std::make_unique<ToggleButton>("");
+            row->visibleToggle->setToggleState(cfg.visible, juce::dontSendNotification);
+            row->visibleToggle->onClick = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->visibleToggle.get());
+
+            row->channelCombo = std::make_unique<ComboBox>();
+            row->channelCombo->setEditableText(false);
+            styleDarkComboBox(*row->channelCombo);
+            for (int ch = 0; ch < numCh; ++ch)
+            {
+                const juce::String name = processor->getContinuousChannelDisplayName(ch);
+                row->channelCombo->addItem(name, ch + 1);
+            }
+            if (cfg.channelIndex >= numCh)
+            {
+                row->channelCombo->addItem("Ch " + juce::String(cfg.channelIndex + 1), cfg.channelIndex + 1);
+            }
+            row->channelCombo->setSelectedId(cfg.channelIndex + 1, juce::dontSendNotification);
+            row->channelCombo->onChange = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->channelCombo.get());
+
+            row->labelEdit = std::make_unique<TextEditor>();
+            styleDarkTextEditor(*row->labelEdit);
+            row->labelEdit->setTextToShowWhenEmpty(
+                processor ? processor->getContinuousChannelDisplayName(cfg.channelIndex) : "Label",
+                juce::Colour(0xff7d8594));
+            row->labelEdit->setText(cfg.label, juce::dontSendNotification);
+            row->labelEdit->onReturnKey = [this, idx]() { commitRow(idx); };
+            row->labelEdit->onFocusLost = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->labelEdit.get());
+
+            row->offsetEdit = std::make_unique<TextEditor>();
+            styleDarkTextEditor(*row->offsetEdit);
+            row->offsetEdit->setInputRestrictions(12, "0123456789.-+");
+            row->offsetEdit->setTooltip("Offset subtracted from raw sample: (raw - offset) * mult");
+            row->offsetEdit->setText(formatScaleEdit(cfg.offset), juce::dontSendNotification);
+            row->offsetEdit->onReturnKey = [this, idx]() { commitRow(idx); };
+            row->offsetEdit->onFocusLost = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->offsetEdit.get());
+
+            row->scaleEdit = std::make_unique<TextEditor>();
+            styleDarkTextEditor(*row->scaleEdit);
+            row->scaleEdit->setInputRestrictions(12, "0123456789.-+");
+            row->scaleEdit->setTooltip("Multiplier applied after subtracting offset: (raw - offset) * mult");
+            row->scaleEdit->setText(formatScaleEdit(cfg.scale), juce::dontSendNotification);
+            row->scaleEdit->onReturnKey = [this, idx]() { commitRow(idx); };
+            row->scaleEdit->onFocusLost = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->scaleEdit.get());
+
+            row->unitsEdit = std::make_unique<TextEditor>();
+            styleDarkTextEditor(*row->unitsEdit);
+            row->unitsEdit->setTextToShowWhenEmpty("unit", juce::Colour(0xff7d8594));
+            row->unitsEdit->setTooltip("Display unit shown on hover (e.g. C, mA, V)");
+            row->unitsEdit->setText(cfg.units, juce::dontSendNotification);
+            row->unitsEdit->onReturnKey = [this, idx]() { commitRow(idx); };
+            row->unitsEdit->onFocusLost = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->unitsEdit.get());
+
+            row->minEdit = std::make_unique<TextEditor>();
+            styleDarkTextEditor(*row->minEdit);
+            row->minEdit->setInputRestrictions(12, "0123456789.-+");
+            row->minEdit->setTooltip("Scale minimum in converted units");
+            row->minEdit->setText(formatScaleEdit(cfg.minValue), juce::dontSendNotification);
+            row->minEdit->onReturnKey = [this, idx]() { commitRow(idx); };
+            row->minEdit->onFocusLost = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->minEdit.get());
+
+            row->maxEdit = std::make_unique<TextEditor>();
+            styleDarkTextEditor(*row->maxEdit);
+            row->maxEdit->setInputRestrictions(12, "0123456789.-+");
+            row->maxEdit->setTooltip("Scale maximum in converted units");
+            row->maxEdit->setText(formatScaleEdit(cfg.maxValue), juce::dontSendNotification);
+            row->maxEdit->onReturnKey = [this, idx]() { commitRow(idx); };
+            row->maxEdit->onFocusLost = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->maxEdit.get());
+
+            row->colorCombo = std::make_unique<ComboBox>();
+            row->colorCombo->setEditableText(false);
+            styleDarkComboBox(*row->colorCombo);
+            row->colorCombo->addItem("Viridis", 1);
+            row->colorCombo->addItem("Inferno", 2);
+            row->colorCombo->addItem("Thermal", 3);
+            row->colorCombo->addItem("Gray", 4);
+            row->colorCombo->setSelectedId(std::clamp(cfg.colorMapId, 0, 3) + 1, juce::dontSendNotification);
+            row->colorCombo->onChange = [this, idx]() { commitRow(idx); };
+            addAndMakeVisible(row->colorCombo.get());
+
+            row->autoButton = std::make_unique<TextButton>("Auto");
+            row->autoButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2c303a));
+            row->autoButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+            row->autoButton->setTooltip("Auto-scale min/max from visible sweeps (in converted units)");
+            row->autoButton->onClick = [this, idx]()
+            {
+                if (processor == nullptr || idx >= rows.size())
+                {
+                    return;
+                }
+                commitRow(idx);
+                float autoMin = 0.0f;
+                float autoMax = 5.0f;
+                if (processor->computeAuxChannelAutoScale(static_cast<int>(idx), tracksAmount, autoMin, autoMax))
+                {
+                    rows[idx]->minEdit->setText(formatScaleEdit(autoMin), juce::dontSendNotification);
+                    rows[idx]->maxEdit->setText(formatScaleEdit(autoMax), juce::dontSendNotification);
+                    commitRow(idx);
+                }
+            };
+            addAndMakeVisible(row->autoButton.get());
+
+            row->removeButton = std::make_unique<TextButton>("X");
+            row->removeButton->setColour(TextButton::buttonColourId, juce::Colour(0xff4a2c30));
+            row->removeButton->setColour(TextButton::textColourOffId, juce::Colour(0xfff2c8cc));
+            row->removeButton->setTooltip("Remove auxiliary channel");
+            row->removeButton->onClick = [this, idx]()
+            {
+                juce::Component::SafePointer<AuxChannelsConfigComponent> safeThis(this);
+                juce::MessageManager::callAsync([safeThis, idx]()
+                {
+                    if (safeThis == nullptr || safeThis->processor == nullptr)
+                    {
+                        return;
+                    }
+                    safeThis->processor->removeAuxChannel(static_cast<int>(idx));
+                    safeThis->rebuildRows();
+                    safeThis->notifyChanged();
+                });
+            };
+            addAndMakeVisible(row->removeButton.get());
+
+            rows.push_back(std::move(row));
+        }
+
+        if (addButton)
+        {
+            addButton->setEnabled(static_cast<int>(rows.size()) < LfpLatencyProcessor::kMaxAuxChannels);
+        }
+
+        const int desiredH = rows.empty() ? 94 : (80 + static_cast<int>(rows.size()) * 30);
+        setSize(636, desiredH);
+        resized();
+        repaint();
+    }
+
+    LfpLatencyProcessor *processor = nullptr;
+    std::function<void()> onChanged;
+    std::unique_ptr<Label> titleLabel;
+    std::unique_ptr<ToggleButton> showBarToggle;
+    std::unique_ptr<TextButton> addButton;
+    std::unique_ptr<Label> emptyHintLabel;
+    std::vector<std::unique_ptr<RowWidgets>> rows;
+};
 } // namespace
 
 //==============================================================================
@@ -502,6 +927,11 @@ LfpLatencyProcessorVisualizerContentComponent::LfpLatencyProcessorVisualizerCont
     spectrogramPanel->onThresholdInteractionFinished = [this]()
     {
         tryToSave();
+    };
+
+    spectrogramPanel->onAuxChannelsClicked = [this]()
+    {
+        openAuxChannelsConfig();
     };
 
     if (auto *spec = spectrogramPanel->getSpectrogram())
@@ -1436,11 +1866,48 @@ void LfpLatencyProcessorVisualizerContentComponent::syncFromProcessorState()
 
     updateTriggerControlStates();
     updateTriggerSummary();
+    if (spectrogramPanel != nullptr && processor != nullptr)
+    {
+        spectrogramPanel->updateSpectrogram(*processor, *this);
+    }
     if (spikeTracker != nullptr)
     {
         spikeTracker->updateContent();
     }
     repaint();
+}
+
+void LfpLatencyProcessorVisualizerContentComponent::openAuxChannelsConfig()
+{
+    if (processor == nullptr || spectrogramPanel == nullptr)
+    {
+        return;
+    }
+
+    if (activeCallOutBox != nullptr)
+    {
+        activeCallOutBox->setLookAndFeel(nullptr);
+        activeCallOutBox->dismiss();
+    }
+
+    auto view = std::make_unique<AuxChannelsConfigComponent>(
+        processor,
+        [this]()
+        {
+            if (processor != nullptr && spectrogramPanel != nullptr)
+            {
+                spectrogramPanel->updateSpectrogram(*processor, *this);
+            }
+            repaint();
+        });
+    view->setLookAndFeel(&this->getLookAndFeel());
+
+    auto &box = juce::CallOutBox::launchAsynchronously(
+        std::move(view),
+        spectrogramPanel->getAuxButtonBoundsInParent(),
+        this);
+    box.setLookAndFeel(apTrackLookAndFeel.get());
+    activeCallOutBox = &box;
 }
 
 void LfpLatencyProcessorVisualizerContentComponent::updateTriggerControlStates()

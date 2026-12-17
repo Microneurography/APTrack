@@ -82,6 +82,7 @@ public:
     void syncFromProcessorState();
     void updateTriggerControlStates();
     void updateTriggerSummary();
+    void openAuxChannelsConfig();
 
     std::tuple<float, float, float, float, Colour> getSearchBoxInfo() const;
 

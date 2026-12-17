@@ -37,6 +37,9 @@ constexpr int kPlotPadding = 6;
 constexpr int kYAxisWidth = 56;
 constexpr int kColorbarWidth = 44;
 constexpr int kXAxisHeight = 22;
+constexpr int kAuxBarTopGap = 5;
+constexpr int kAuxRowHeight = 16;
+constexpr int kAuxRowGap = 2;
 
 juce::String formatAxisValue(float value)
 {
@@ -46,12 +49,89 @@ juce::String formatAxisValue(float value)
     }
     return juce::String(value, 1);
 }
+
+juce::String formatAuxValue(float value)
+{
+    if (!std::isfinite(value))
+    {
+        return "--";
+    }
+    const float absV = std::abs(value);
+    if (absV >= 1000.0f)
+    {
+        return juce::String(static_cast<int>(std::lround(value)));
+    }
+    if (absV >= 100.0f)
+    {
+        return juce::String(value, 1);
+    }
+    if (absV >= 10.0f)
+    {
+        return juce::String(value, 1);
+    }
+    return juce::String(value, 2);
+}
+
+bool auxSnapshotsEqual(const std::vector<AuxChannelRowSnapshot> &a, const std::vector<AuxChannelRowSnapshot> &b)
+{
+    if (a.size() != b.size())
+    {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        const auto &ra = a[i];
+        const auto &rb = b[i];
+        if (ra.index != rb.index ||
+            ra.resolvedName != rb.resolvedName ||
+            ra.config.channelIndex != rb.config.channelIndex ||
+            ra.config.visible != rb.config.visible ||
+            ra.config.colorMapId != rb.config.colorMapId ||
+            ra.config.units != rb.config.units ||
+            std::abs(ra.config.minValue - rb.config.minValue) > 1e-6f ||
+            std::abs(ra.config.maxValue - rb.config.maxValue) > 1e-6f ||
+            std::abs(ra.config.offset - rb.config.offset) > 1e-6f ||
+            std::abs(ra.config.scale - rb.config.scale) > 1e-6f ||
+            ra.values.size() != rb.values.size())
+        {
+            return false;
+        }
+        for (size_t j = 0; j < ra.values.size(); ++j)
+        {
+            const float va = ra.values[j];
+            const float vb = rb.values[j];
+            const bool aFinite = std::isfinite(va);
+            const bool bFinite = std::isfinite(vb);
+            if (aFinite != bFinite)
+            {
+                return false;
+            }
+            if (aFinite && std::abs(va - vb) > 1e-5f)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 } // namespace
 
 LfpLatencySpectrogramPanel::LfpLatencySpectrogramPanel(LfpLatencyProcessorVisualizerContentComponent *contentPtr)
     : content(*contentPtr)
 {
     spectrogram = std::make_unique<LfpLatencySpectrogram>();
+
+    auxChannelsButton = std::make_unique<TextButton>("Aux");
+    auxChannelsButton->setColour(TextButton::buttonColourId, juce::Colour(0xff2c303a));
+    auxChannelsButton->setColour(TextButton::textColourOffId, juce::Colour(0xffe8ecf2));
+    auxChannelsButton->setTooltip("Configure auxiliary data channel bars (e.g., stimulus intensity, temperature)");
+    auxChannelsButton->onClick = [this]()
+    {
+        if (onAuxChannelsClicked)
+        {
+            onAuxChannelsClicked();
+        }
+    };
 
     colorMapComboBox = std::make_unique<ComboBox>("ColorMapComboBox");
     colorMapComboBox->setEditableText(false);
@@ -100,9 +180,20 @@ LfpLatencySpectrogramPanel::LfpLatencySpectrogramPanel(LfpLatencyProcessorVisual
     };
 
     addAndMakeVisible(spectrogram.get());
+    addAndMakeVisible(auxChannelsButton.get());
     addAndMakeVisible(colorMapComboBox.get());
     addAndMakeVisible(autoContrastButton.get());
     addAndMakeVisible(resetViewButton.get());
+}
+
+int LfpLatencySpectrogramPanel::getAuxBarHeight() const
+{
+    if (!showAuxBar || auxRows.empty())
+    {
+        return 0;
+    }
+    const int n = static_cast<int>(auxRows.size());
+    return kAuxBarTopGap + n * kAuxRowHeight + (n - 1) * kAuxRowGap;
 }
 
 void LfpLatencySpectrogramPanel::resized()
@@ -116,11 +207,17 @@ void LfpLatencySpectrogramPanel::resized()
     autoContrastButton->setBounds(toolbar.removeFromRight(40));
     toolbar.removeFromRight(4);
     colorMapComboBox->setBounds(toolbar.removeFromRight(118));
+    toolbar.removeFromRight(4);
+    if (auxChannelsButton)
+    {
+        auxChannelsButton->setBounds(toolbar.removeFromRight(52));
+    }
 
+    const int auxBarH = getAuxBarHeight();
     area.reduce(kPlotPadding, kPlotPadding);
     area.removeFromLeft(kYAxisWidth);
     area.removeFromRight(kColorbarWidth);
-    area.removeFromBottom(kXAxisHeight);
+    area.removeFromBottom(kXAxisHeight + auxBarH);
 
     if (spectrogram)
     {
@@ -246,15 +343,150 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
         }
     }
 
-    g.setColour(juce::Colour(0xff8e96a4));
-    g.setFont(juce::Font(juce::FontOptions(10.0f)));
-    g.drawText("ms",
-               4,
-               plot.getBottom() + 3,
-               std::max(0, plot.getX() - 10),
-               14,
-               juce::Justification::centredRight,
-               false);
+    const int auxBarH = getAuxBarHeight();
+
+    if (auxBarH == 0)
+    {
+        g.setColour(juce::Colour(0xff8e96a4));
+        g.setFont(juce::Font(juce::FontOptions(10.0f)));
+        g.drawText("ms",
+                   4,
+                   plot.getBottom() + 3,
+                   std::max(0, plot.getX() - 10),
+                   14,
+                   juce::Justification::centredRight,
+                   false);
+    }
+
+    const int tracksToDisplay = std::max(1, spectrogram->getTracksToDisplay());
+
+    // Auxiliary data channel grid bar (values at time of stimulation)
+    if (auxBarH > 0)
+    {
+        const int imgW = std::max(1, spectrogram->getImageWidth());
+        const int pixelsPerTrack = std::max(1, imgW / tracksToDisplay);
+        const float plotW = static_cast<float>(plot.getWidth());
+
+        for (size_t rowIdx = 0; rowIdx < auxRows.size(); ++rowIdx)
+        {
+            const auto &row = auxRows[rowIdx];
+            const auto gridRect = getAuxRowGridBounds(static_cast<int>(rowIdx));
+            const auto labelRect = getAuxRowLabelBounds(static_cast<int>(rowIdx));
+
+            // Left channel label
+            g.setFont(juce::Font(juce::FontOptions(10.0f)));
+            g.setColour((hoveringAuxLabel && hoveredAuxRow == static_cast<int>(rowIdx))
+                            ? juce::Colour(0xffffffff)
+                            : juce::Colour(0xffc8d0dc));
+            g.drawText(row.resolvedName,
+                       labelRect,
+                       juce::Justification::centredRight,
+                       true);
+
+            // Grid row background
+            g.setColour(juce::Colour(0xff1a1d24));
+            g.fillRect(gridRect);
+
+            const float minV = row.config.minValue;
+            const float span = std::max(1e-6f, row.config.maxValue - minV);
+
+            for (int age = 0; age < tracksToDisplay; ++age)
+            {
+                const float imgLeft = static_cast<float>(imgW - (age + 1) * pixelsPerTrack);
+                const float imgRight = static_cast<float>(imgW - age * pixelsPerTrack);
+                const float x0 = static_cast<float>(gridRect.getX()) + (imgLeft / static_cast<float>(imgW)) * plotW;
+                const float x1 = static_cast<float>(gridRect.getX()) + (imgRight / static_cast<float>(imgW)) * plotW;
+                const float cellW = std::max(1.0f, x1 - x0);
+
+                if (age < static_cast<int>(row.values.size()) && std::isfinite(row.values[static_cast<size_t>(age)]))
+                {
+                    const float norm = std::clamp((row.values[static_cast<size_t>(age)] - minV) / span, 0.0f, 1.0f);
+                    g.setColour(sampleAuxColorMap(row.config.colorMapId, norm));
+                    g.fillRect(x0, static_cast<float>(gridRect.getY()), cellW, static_cast<float>(gridRect.getHeight()));
+                }
+
+                if (age > 0 && cellW >= 3.0f)
+                {
+                    g.setColour(juce::Colour(0x4414161a));
+                    g.drawVerticalLine(static_cast<int>(std::lround(x1)),
+                                       static_cast<float>(gridRect.getY()),
+                                       static_cast<float>(gridRect.getBottom()));
+                }
+            }
+
+            // Row border
+            g.setColour(juce::Colour(0xff3d424d));
+            g.drawRect(gridRect, 1);
+
+            // Right-hand latest value readout
+            const int valX = gridRect.getRight() + 5;
+            const int valW = std::max(16, getWidth() - valX - 3);
+            const juce::String unitSuffix = row.config.units.isNotEmpty() ? (" " + row.config.units) : juce::String();
+            const juce::String latestText = std::isfinite(row.latestValue)
+                                                ? (formatAuxValue(row.latestValue) + unitSuffix)
+                                                : juce::String("--");
+            g.setFont(juce::Font(juce::FontOptions(9.5f)));
+            g.setColour(std::isfinite(row.latestValue) ? juce::Colour(0xffd0d6e0) : juce::Colour(0xff7d8594));
+            g.drawText(latestText,
+                       valX,
+                       gridRect.getY(),
+                       valW,
+                       gridRect.getHeight(),
+                       juce::Justification::centredLeft,
+                       true);
+        }
+
+        // Hover cell highlight and readout pill
+        if (hoveredAuxRow >= 0 &&
+            hoveredAuxRow < static_cast<int>(auxRows.size()) &&
+            hoveredAuxTrackAge >= 0 &&
+            hoveredAuxTrackAge < tracksToDisplay)
+        {
+            const auto &row = auxRows[static_cast<size_t>(hoveredAuxRow)];
+            const auto gridRect = getAuxRowGridBounds(hoveredAuxRow);
+            const float imgLeft = static_cast<float>(imgW - (hoveredAuxTrackAge + 1) * pixelsPerTrack);
+            const float imgRight = static_cast<float>(imgW - hoveredAuxTrackAge * pixelsPerTrack);
+            const float x0 = static_cast<float>(gridRect.getX()) + (imgLeft / static_cast<float>(imgW)) * plotW;
+            const float x1 = static_cast<float>(gridRect.getX()) + (imgRight / static_cast<float>(imgW)) * plotW;
+
+            g.setColour(juce::Colours::white);
+            g.drawRect(juce::Rectangle<float>(x0, static_cast<float>(gridRect.getY()), std::max(2.0f, x1 - x0), static_cast<float>(gridRect.getHeight())), 1.2f);
+
+            const float cellVal = (hoveredAuxTrackAge < static_cast<int>(row.values.size()))
+                                      ? row.values[static_cast<size_t>(hoveredAuxTrackAge)]
+                                      : std::numeric_limits<float>::quiet_NaN();
+            const juce::String sweepText = (hoveredAuxTrackAge == 0)
+                                               ? "Now"
+                                               : ("-" + juce::String(hoveredAuxTrackAge));
+            const juce::String unitSuffix = row.config.units.isNotEmpty() ? (" " + row.config.units) : juce::String();
+            const juce::String valStr = std::isfinite(cellVal)
+                                            ? (formatAuxValue(cellVal) + unitSuffix)
+                                            : juce::String("--");
+            const juce::String tipText = row.resolvedName + " (" + sweepText + "): " +
+                                         valStr +
+                                         "  [" + formatAuxValue(row.config.minValue) + ".." +
+                                         formatAuxValue(row.config.maxValue) + unitSuffix + "]";
+
+            const juce::Font tipFont(juce::FontOptions(10.5f));
+            g.setFont(tipFont);
+            const int tipW = std::min(plot.getWidth(), static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(tipFont, tipText))) + 14);
+            const int tipH = 18;
+            const int cellCenterX = static_cast<int>(std::lround(0.5f * (x0 + x1)));
+            const int tipX = std::clamp(cellCenterX - tipW / 2, plot.getX(), std::max(plot.getX(), plot.getRight() - tipW));
+            const int tipY = std::max(kToolbarHeight + 4, gridRect.getY() - tipH - 3);
+
+            const juce::Rectangle<float> tipRect(static_cast<float>(tipX),
+                                                 static_cast<float>(tipY),
+                                                 static_cast<float>(tipW),
+                                                 static_cast<float>(tipH));
+            g.setColour(juce::Colour(0xe61a1d24));
+            g.fillRoundedRectangle(tipRect, 3.0f);
+            g.setColour(juce::Colour(0xff6b7280));
+            g.drawRoundedRectangle(tipRect, 3.0f, 1.0f);
+            g.setColour(juce::Colour(0xffe8ecf2));
+            g.drawText(tipText, tipRect, juce::Justification::centred, true);
+        }
+    }
 
     // Bottom X-axis sweep ticks
     struct SweepTick
@@ -262,7 +494,6 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
         int age;
         const char *label;
     };
-    const int tracksToDisplay = spectrogram->getTracksToDisplay();
     const bool isLinesMode = (content.getColorStyleComboBoxSelectedId() == kLines) || (tracksToDisplay <= 30);
 
     static constexpr std::array<SweepTick, 5> kFullTicks = {{
@@ -278,6 +509,7 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
         {0, "Now"}
     }};
 
+    const int axisTop = plot.getBottom() + auxBarH;
     g.setFont(juce::Font(juce::FontOptions(10.5f)));
     const SweepTick *ticksPtr = isLinesMode ? kLinesTicks.data() : kFullTicks.data();
     const size_t ticksCount = isLinesMode ? kLinesTicks.size() : kFullTicks.size();
@@ -292,14 +524,14 @@ void LfpLatencySpectrogramPanel::paint(Graphics &g)
         const float x = static_cast<float>(plot.getX()) + spectrogram->trackAgeToXCenter(age);
         const int xi = static_cast<int>(std::lround(x));
         g.setColour(juce::Colour(0xff7d8594));
-        g.drawVerticalLine(xi, static_cast<float>(plot.getBottom()), static_cast<float>(plot.getBottom() + 4));
+        g.drawVerticalLine(xi, static_cast<float>(axisTop), static_cast<float>(axisTop + 4));
 
         const int labelW = 30;
         const int labelX = std::clamp(xi - labelW / 2, plot.getX() - 12, plot.getRight() - labelW + 10);
         g.setColour(juce::Colour(0xffb8c0cc));
         g.drawText(ticksPtr[i].label,
                    labelX,
-                   plot.getBottom() + 4,
+                   axisTop + 4,
                    labelW,
                    15,
                    juce::Justification::centred,
@@ -446,22 +678,180 @@ void LfpLatencySpectrogramPanel::updateDetectionThresholdFromY(float y)
     repaint();
 }
 
+juce::Rectangle<int> LfpLatencySpectrogramPanel::getAuxButtonBoundsInParent() const
+{
+    if (!auxChannelsButton)
+    {
+        return getBounds();
+    }
+    auto b = auxChannelsButton->getBounds();
+    b.translate(getX(), getY());
+    return b;
+}
+
+juce::Rectangle<int> LfpLatencySpectrogramPanel::getAuxRowGridBounds(int rowIndex) const
+{
+    if (!spectrogram || rowIndex < 0 || rowIndex >= static_cast<int>(auxRows.size()))
+    {
+        return {};
+    }
+    const auto plot = spectrogram->getBounds();
+    if (plot.isEmpty())
+    {
+        return {};
+    }
+    const int y = plot.getBottom() + kAuxBarTopGap + rowIndex * (kAuxRowHeight + kAuxRowGap);
+    return juce::Rectangle<int>(plot.getX(), y, plot.getWidth(), kAuxRowHeight);
+}
+
+juce::Rectangle<int> LfpLatencySpectrogramPanel::getAuxRowLabelBounds(int rowIndex) const
+{
+    const auto grid = getAuxRowGridBounds(rowIndex);
+    if (grid.isEmpty())
+    {
+        return {};
+    }
+    return juce::Rectangle<int>(4, grid.getY(), std::max(0, grid.getX() - 10), grid.getHeight());
+}
+
+void LfpLatencySpectrogramPanel::updateAuxButtonAppearance()
+{
+    if (!auxChannelsButton)
+    {
+        return;
+    }
+
+    const int visibleCount = static_cast<int>(auxRows.size());
+    juce::String text = "Aux";
+    juce::Colour bg(0xff2c303a);
+
+    if (totalAuxChannelCount > 0)
+    {
+        if (showAuxBar && visibleCount > 0)
+        {
+            text = "Aux (" + juce::String(visibleCount) + ")";
+            bg = juce::Colour(0xff2d4356);
+        }
+        else
+        {
+            text = "Aux (0)";
+            bg = juce::Colour(0xff2c303a);
+        }
+    }
+
+    auxChannelsButton->setButtonText(text);
+    auxChannelsButton->setColour(TextButton::buttonColourId, bg);
+}
+
+bool LfpLatencySpectrogramPanel::hitTestAuxGrid(juce::Point<float> pos, int &outRow, int &outTrackAge) const
+{
+    outRow = -1;
+    outTrackAge = -1;
+    if (!spectrogram || !showAuxBar || auxRows.empty())
+    {
+        return false;
+    }
+
+    const int tracksToDisplay = std::max(1, spectrogram->getTracksToDisplay());
+    const int imgW = std::max(1, spectrogram->getImageWidth());
+    const int pixelsPerTrack = std::max(1, imgW / tracksToDisplay);
+
+    for (int r = 0; r < static_cast<int>(auxRows.size()); ++r)
+    {
+        const auto grid = getAuxRowGridBounds(r);
+        if (grid.toFloat().contains(pos))
+        {
+            const float relX = (pos.x - static_cast<float>(grid.getX())) / static_cast<float>(std::max(1, grid.getWidth()));
+            const float imgX = std::clamp(relX, 0.0f, 1.0f) * static_cast<float>(imgW);
+            const int age = std::clamp(static_cast<int>(std::floor((static_cast<float>(imgW) - imgX) / static_cast<float>(pixelsPerTrack))),
+                                       0,
+                                       tracksToDisplay - 1);
+            outRow = r;
+            outTrackAge = age;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LfpLatencySpectrogramPanel::hitTestAuxLabel(juce::Point<float> pos, int &outRow) const
+{
+    outRow = -1;
+    if (!showAuxBar || auxRows.empty())
+    {
+        return false;
+    }
+    for (int r = 0; r < static_cast<int>(auxRows.size()); ++r)
+    {
+        if (getAuxRowLabelBounds(r).toFloat().contains(pos))
+        {
+            outRow = r;
+            return true;
+        }
+    }
+    return false;
+}
+
 void LfpLatencySpectrogramPanel::mouseMove(const MouseEvent &e)
 {
-    const bool over = isPointOverColorbar(e.position);
-    if (over != hoveringColorbar)
+    const bool overCb = isPointOverColorbar(e.position);
+    int nextAuxRow = -1;
+    int nextAuxAge = -1;
+    bool nextOverLabel = false;
+
+    if (!overCb)
     {
-        hoveringColorbar = over;
-        setMouseCursor(over ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+        if (!hitTestAuxGrid(e.position, nextAuxRow, nextAuxAge))
+        {
+            nextOverLabel = hitTestAuxLabel(e.position, nextAuxRow);
+        }
+    }
+
+    const bool changed = (overCb != hoveringColorbar) ||
+                         (nextAuxRow != hoveredAuxRow) ||
+                         (nextAuxAge != hoveredAuxTrackAge) ||
+                         (nextOverLabel != hoveringAuxLabel);
+
+    if (changed)
+    {
+        hoveringColorbar = overCb;
+        hoveredAuxRow = nextAuxRow;
+        hoveredAuxTrackAge = nextAuxAge;
+        hoveringAuxLabel = nextOverLabel;
+
+        if (hoveringColorbar)
+        {
+            setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        }
+        else if (hoveringAuxLabel)
+        {
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        }
+        else
+        {
+            setMouseCursor(juce::MouseCursor::NormalCursor);
+        }
         repaint();
     }
 }
 
 void LfpLatencySpectrogramPanel::mouseExit(const MouseEvent &)
 {
+    bool changed = false;
     if (hoveringColorbar && !draggingDetectionThreshold)
     {
         hoveringColorbar = false;
+        changed = true;
+    }
+    if (hoveredAuxRow != -1 || hoveredAuxTrackAge != -1 || hoveringAuxLabel)
+    {
+        hoveredAuxRow = -1;
+        hoveredAuxTrackAge = -1;
+        hoveringAuxLabel = false;
+        changed = true;
+    }
+    if (changed)
+    {
         setMouseCursor(juce::MouseCursor::NormalCursor);
         repaint();
     }
@@ -475,6 +865,21 @@ void LfpLatencySpectrogramPanel::mouseDown(const MouseEvent &e)
         hoveringColorbar = true;
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
         updateDetectionThresholdFromY(e.position.y);
+        return;
+    }
+
+    if (e.mods.isLeftButtonDown())
+    {
+        int row = -1;
+        int age = -1;
+        if (hitTestAuxLabel(e.position, row) ||
+            (e.getNumberOfClicks() >= 2 && hitTestAuxGrid(e.position, row, age)))
+        {
+            if (onAuxChannelsClicked)
+            {
+                onAuxChannelsClicked();
+            }
+        }
     }
 }
 
@@ -515,6 +920,8 @@ void LfpLatencySpectrogramPanel::updateSpectrogram(LfpLatencyProcessor &processo
         currentSweepNumber = spectrogram->getCachedCurrentTrack();
     }
 
+    bool needRepaint = false;
+
     int nextGroupIndex = -1;
     std::vector<float> nextPeaks;
     processor.getSelectedUnitRecentHitPeaks(kMaxColorbarHitMarks, nextGroupIndex, nextPeaks);
@@ -522,6 +929,44 @@ void LfpLatencySpectrogramPanel::updateSpectrogram(LfpLatencyProcessor &processo
     {
         selectedUnitGroupIndex = nextGroupIndex;
         selectedUnitRecentHitPeaks = std::move(nextPeaks);
+        needRepaint = true;
+    }
+
+    const int tracksToDisplay = spectrogram ? std::max(1, spectrogram->getTracksToDisplay()) : tracksAmount;
+    const bool nextShowAux = processor.getShowAuxChannelBar();
+    const int nextTotalAux = processor.getAuxChannelCount();
+    std::vector<AuxChannelRowSnapshot> nextAuxRows;
+    if (nextShowAux)
+    {
+        nextAuxRows = processor.getAuxChannelSnapshots(tracksToDisplay, true);
+    }
+
+    const int prevBarH = getAuxBarHeight();
+    const bool auxChanged = (nextShowAux != showAuxBar) ||
+                            (nextTotalAux != totalAuxChannelCount) ||
+                            !auxSnapshotsEqual(auxRows, nextAuxRows);
+
+    if (auxChanged)
+    {
+        showAuxBar = nextShowAux;
+        totalAuxChannelCount = nextTotalAux;
+        auxRows = std::move(nextAuxRows);
+        if (hoveredAuxRow >= static_cast<int>(auxRows.size()))
+        {
+            hoveredAuxRow = -1;
+            hoveredAuxTrackAge = -1;
+            hoveringAuxLabel = false;
+        }
+        updateAuxButtonAppearance();
+        if (getAuxBarHeight() != prevBarH)
+        {
+            resized();
+        }
+        needRepaint = true;
+    }
+
+    if (needRepaint)
+    {
         repaint();
     }
 }

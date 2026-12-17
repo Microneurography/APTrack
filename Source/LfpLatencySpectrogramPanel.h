@@ -69,6 +69,9 @@ public:
     std::function<void()> onResetViewClicked;
     std::function<void(float detectionThresholdUv)> onDetectionThresholdChanged;
     std::function<void()> onThresholdInteractionFinished;
+    std::function<void()> onAuxChannelsClicked;
+
+    juce::Rectangle<int> getAuxButtonBoundsInParent() const;
 
 private:
     static constexpr int kMaxColorbarHitMarks = 20;
@@ -76,8 +79,15 @@ private:
     juce::Rectangle<int> getColorbarBounds() const;
     bool isPointOverColorbar(juce::Point<float> pos) const;
     void updateDetectionThresholdFromY(float y);
+    int getAuxBarHeight() const;
+    juce::Rectangle<int> getAuxRowGridBounds(int rowIndex) const;
+    juce::Rectangle<int> getAuxRowLabelBounds(int rowIndex) const;
+    void updateAuxButtonAppearance();
+    bool hitTestAuxGrid(juce::Point<float> pos, int &outRow, int &outTrackAge) const;
+    bool hitTestAuxLabel(juce::Point<float> pos, int &outRow) const;
 
     std::unique_ptr<LfpLatencySpectrogram> spectrogram;
+    std::unique_ptr<TextButton> auxChannelsButton;
     std::unique_ptr<ComboBox> colorMapComboBox;
     std::unique_ptr<TextButton> autoContrastButton;
     std::unique_ptr<TextButton> resetViewButton;
@@ -91,6 +101,13 @@ private:
     bool lastSpikeHit = false;
     bool hoveringColorbar = false;
     bool draggingDetectionThreshold = false;
+
+    bool showAuxBar = true;
+    int totalAuxChannelCount = 0;
+    std::vector<AuxChannelRowSnapshot> auxRows;
+    int hoveredAuxRow = -1;
+    int hoveredAuxTrackAge = -1;
+    bool hoveringAuxLabel = false;
 
     int selectedUnitGroupIndex = -1;
     std::vector<float> selectedUnitRecentHitPeaks;
