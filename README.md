@@ -11,6 +11,7 @@
 ## Key Features
 
 - **Real-Time Evoked-Response Spectrogram & Waterfall Display** — Rolling 60-sweep latency heatmap (or 30-sweep **Waterfall Lines** trace view) with calibrated millisecond Y-axis, sweep-age X-axis, live µV colorbar with detection-threshold marker, 8 colormaps, one-click **Auto** contrast, and **Reset** view.
+- **Auxiliary Data Channel Bar** — Stacked colour-grid bar beneath the heatmap displaying up to 8 additional continuous channels (e.g., stimulus intensity, thermal probe temperature) sampled at each stimulation trigger, with per-channel unit conversion (`(raw - offset) × mult`), custom units on hover, independent min/max & **Auto** scaling, show/hide toggles, and Open Ephys XML persistence.
 - **Direct Plot Interactions** — Click or drag on the plot to position the search window, drag bracket handles to resize the search half-width, `Ctrl`/`Cmd` + click anywhere to add a new tracked unit, scroll to pan latency, `Ctrl`/`Cmd` + scroll for cursor-anchored zoom, and hover for a live crosshair HUD (`ms | Sweep -N | Peak uV`).
 - **Multi-Unit Latency Tracking** — Track multiple nerve fibers simultaneously with color-coded latency trajectories, automatic latency following across sweeps, rolling 10-trial hit probability (`Hit %`), and real-time `SPIKE HIT` / `MISS` / `Idle` feedback.
 - **Closed-Loop Stimulus Threshold Tracking (`Track V`)** — Automatically steps stimulus voltage down on hits and up on misses using configurable increase/decrease rates to converge on and report each unit's 50% firing threshold (`50% Thresh`), protected by a >4.0 V safety confirmation prompt.
@@ -83,6 +84,22 @@ Prebuilt binaries for **Open Ephys GUI v1.1.0 (Plugin API v10)** are published o
 - **Image Threshold & Range (bottom middle)**:
   - 3-handle slider and editable numeric inputs for **Low µV** (black floor), **Det µV** (spike detection threshold, synced with the selected unit), and **High µV** (saturation ceiling).
   - **Range** presets: `0-10 uV`, `0-100 uV`, `0-500 uV`, and `0-1000 uV`.
+
+### Auxiliary Data Channel Bar
+
+Display up to 8 additional continuous channels (such as stimulus intensity or thermal probe temperature) sampled at each stimulation trigger as a colour-coded grid directly beneath the heatmap, aligned per sweep:
+
+<p align="center">
+  <img src="Resources/aptrack_aux_hover.png" alt="APTrack auxiliary data channel colour-grid bar beneath the latency heatmap with hover readout pill" width="100%">
+  <br>
+  <em>Auxiliary data channel bar showing stepped stimulus intensity (<b>Stim</b>, Viridis) and thermal probe temperature (<b>Temp</b>, Thermal) aligned to each sweep, with hover readout pill displaying converted units.</em>
+</p>
+
+<p align="center">
+  <img src="Resources/aptrack_aux_config.png" alt="APTrack Aux Channels configuration popover" width="100%">
+  <br>
+  <em>Click <b>Aux</b> in the spectrogram toolbar (or click any row label) to configure channels, per-channel show/hide, linear unit conversion (<code>(raw - offset) * mult</code>), display units, independent Min/Max or <b>Auto</b> scaling, and colour scales. All settings are saved and restored with Open Ephys XML configs.</em>
+</p>
 
 ### Direct Plot Interactions
 
