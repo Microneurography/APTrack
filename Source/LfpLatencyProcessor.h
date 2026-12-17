@@ -33,13 +33,20 @@
 
 #include <Windows.h>
 #endif
-#include <string>
-
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
-#include <unordered_map>
-#include <queue>
+#include <memory>
 #include <mutex>
+#include <queue>
+#include <string>
+#include <unordered_map>
+#include <vector>
 #include "pulsePalController/ppController.h"
 
 // fifo buffer size. height in pixels of spectrogram image
@@ -53,7 +60,7 @@
 
 #define PPCONTROLLER_WIDTH 305
 
-#define PPCONTROLLER_HEIGHT 130
+#define PPCONTROLLER_HEIGHT 144
 
 #define EVENT_DETECTION_THRESHOLD 1500
 
@@ -67,33 +74,215 @@
 class ppController;
 struct SpikeInfo
 {
-    int spikeSampleNumber;  // the recording sample number of the spike
-    int spikeSampleLatency; // the spike time relative to the stimulus
-    float spikePeakValue;   // the peak value
-    int windowSize = 30;    // the number of samples used to identify spike
-    float threshold;        // the threshold value for the spike, used to detect
-    float stimulusVoltage;  // the stimulus voltage used to illicit the spike
-    int trackIndex;         // the track index for the stimulus (currentTrack)
+    int64_t spikeSampleNumber = 0;   // exact recording sample number of the spike on dataStream
+    int64_t triggerSampleNumber = 0; // exact recording sample number of the stimulus trigger
+    double spikeTimestamp = -1.0;    // Open Ephys timestamp in seconds of the spike
+    double triggerTimestamp = -1.0;  // Open Ephys timestamp in seconds of the trigger
+    double sampleRate = 30000.0;     // sample rate (Hz) of dataStream for this sweep
+    uint16_t streamId = 0;           // Open Ephys DataStream ID of the data channel
+    int spikeSampleLatency = 0;      // the spike time relative to the stimulus (samples)
+    float spikePeakValue = 0.0f;     // the peak value (uV)
+    int windowSize = 30;             // half window size (samples) used to identify spike
+    float threshold = 0.0f;          // the threshold value (uV) used to detect
+    float stimulusVoltage = 0.0f;    // the stimulus voltage used to elicit the spike
+    int trackIndex = 0;              // the track index for the stimulus (currentTrack)
+};
+
+enum class TriggerSourceMode : int
+{
+    AnalogThreshold = 0,
+    DigitalTTL = 1
+};
+
+enum class TriggerCalibrationState : int
+{
+    Idle = 0,
+    Armed = 1,
+    SamplingNoise = 2,
+    Completed = 3
+};
+
+struct TriggerCalibrationSnapshot
+{
+    TriggerCalibrationState state = TriggerCalibrationState::Idle;
+    float progress = 0.0f;
+    float calibratedThreshold = 2.5f;
+    float suggestedMax = 150.0f;
+    float noisePeakAbs = -1.0f;
+    float noiseStdAbs = 0.0f;
+    float observedPeakAbs = -1.0f;
+    bool autoCalibrateOnStart = true;
+    uint64_t calibrationRevision = 0;
+};
+
+struct PersistentUiState
+{
+    float lowImageThreshold = 5.0f;
+    float highImageThreshold = 80.0f;
+    float detectionThreshold = 20.0f;
+    bool extendedColorScale = false;
+    int colorStyle = 1;
+    int searchBoxLocation = 150;
+    int searchBoxWidth = 100;
+    int subsamplesPerWindow = 60;
+    int startingSample = 0;
+    float stimulusVoltage = 0.0f;
+    float stimulusVoltageMin = 0.5f;
+    float stimulusVoltageMax = 10.0f;
+    int stimuli = 4;
+};
+
+enum class AuxColorMapId : int
+{
+    Viridis = 0,
+    Inferno = 1,
+    CoolWarm = 2,
+    Gray = 3
+};
+
+struct AuxChannelConfig
+{
+    int channelIndex = 0;
+    juce::String label;
+    bool visible = true;
+    float minValue = 0.0f;
+    float maxValue = 5.0f;
+    float offset = 0.0f;          // subtracted from raw sample before multiplying
+    float scale = 1.0f;           // multiplier applied after subtracting offset: (raw - offset) * scale
+    juce::String units;           // optional display units (e.g. "C", "mA", "V")
+    int colorMapId = static_cast<int>(AuxColorMapId::Viridis);
+};
+
+struct AuxChannelRowSnapshot
+{
+    int index = 0;
+    AuxChannelConfig config{};
+    juce::String resolvedName;
+    std::vector<float> values; // indexed by trackAge (0 = latest / "Now"), NaN if unavailable
+    float latestValue = std::numeric_limits<float>::quiet_NaN();
+};
+
+struct WaveformSnapshot
+{
+    bool isUnitAligned = false; // true = per-unit peak-aligned ring; false = live search ROI
+    int groupIndex = -1;
+    std::vector<float> latestSamples;
+    std::vector<float> averageSamples;
+    std::vector<std::vector<float>> recentTraces;
+    int windowStartSample = 0; // relative to trigger (ROI mode) or -preSamples (unit mode)
+    int roiStartOffset = 0;
+    int roiEndOffset = 0;
+    int centerOffset = 0;      // peak index (preSamples) in unit mode, or ROI center
+    int avgSweepCount = 0;     // hit count in unit ring (or 1 in live ROI mode)
+    float latestSignedPeak = 0.0f;
+    int latestPeakOffset = -1;
+    uint32_t currentTrack = 0;
+    double sampleRate = 30000.0;
 };
 
 class SpikeGroup
 {
 public:
-    SpikeGroup() : spikeHistory(), recentHistory(10), templateSpike(), isTracking(false), isActive(false)
+    struct RecentTrial
+    {
+        bool detected = false;
+        float stimulusVoltage = 0.0f;
+    };
+
+    static constexpr size_t kRecentHistoryWindow = 10;
+    static constexpr int kUnitWaveformRingSize = 20;
+    static constexpr int kUnitWaveformPreSamples = 45;
+    static constexpr int kUnitWaveformPostSamples = 75;
+    static constexpr int kUnitWaveformLength = kUnitWaveformPreSamples + kUnitWaveformPostSamples;
+
+    SpikeGroup() : spikeHistory(), recentHistory(), templateSpike(), isTracking(false), isActive(false)
     {
         spikeHistory.reserve(1000);
     };
-    // ~SpikeGroup();
+
+    void pushWaveform(const float *sweepSigned, int sweepLen, int peakSampleLatency, double sr, uint32_t trackId)
+    {
+        auto &dst = waveformRing[static_cast<size_t>(waveformRingHead)];
+        if (sweepSigned != nullptr && sweepLen > 0)
+        {
+            for (int i = 0; i < kUnitWaveformLength; ++i)
+            {
+                const int srcIdx = peakSampleLatency - kUnitWaveformPreSamples + i;
+                dst[static_cast<size_t>(i)] = (srcIdx >= 0 && srcIdx < sweepLen) ? sweepSigned[srcIdx] : 0.0f;
+            }
+            lastWaveformSignedPeak = (peakSampleLatency >= 0 && peakSampleLatency < sweepLen) ? sweepSigned[peakSampleLatency] : 0.0f;
+        }
+        else
+        {
+            dst.fill(0.0f);
+            lastWaveformSignedPeak = 0.0f;
+        }
+        lastWaveformSampleRate = (sr > 0.0) ? sr : 30000.0;
+        lastWaveformTrack = trackId;
+        waveformRingHead = (waveformRingHead + 1) % kUnitWaveformRingSize;
+        waveformRingCount = std::min(waveformRingCount + 1, kUnitWaveformRingSize);
+    }
+
+    void clearWaveforms()
+    {
+        waveformRingHead = 0;
+        waveformRingCount = 0;
+        lastWaveformSignedPeak = 0.0f;
+        lastWaveformTrack = 0;
+    }
 
     std::vector<SpikeInfo> spikeHistory;
-    std::deque<bool> recentHistory;
-    SpikeInfo templateSpike;         // the information used to determine the spike
-    bool isTracking;                 // is the stimulus volt being tracked?
-    bool isActive;                   // is this spike currently active
-    float stimulusVoltage50pct = -1; // the last known 50pct firing voltage
-    // const uint16 uid; // Unique identifier for the spike group #TODO: create uid
+    std::deque<RecentTrial> recentHistory;
+    SpikeInfo templateSpike;            // the information used to determine the spike
+    bool isTracking;                    // is the stimulus volt being tracked?
+    bool isActive;                      // is this spike currently active
+    float stimulusVoltage50pct = -1.0f; // the last known 50pct firing voltage
+    uint32_t lastEvaluatedTrack = 0;
+
+    std::array<std::array<float, kUnitWaveformLength>, kUnitWaveformRingSize> waveformRing{};
+    int waveformRingHead = 0;
+    int waveformRingCount = 0;
+    double lastWaveformSampleRate = 30000.0;
+    float lastWaveformSignedPeak = 0.0f;
+    uint32_t lastWaveformTrack = 0;
 };
-class LfpLatencyProcessor : public GenericProcessor, public MultiTimer
+
+struct SpikeGroupSnapshot
+{
+    SpikeInfo templateSpike{};
+    bool isTracking = false;
+    bool isActive = false;
+    float stimulusVoltage50pct = -1.0f;
+    int recentHits = 0;
+    int recentTrials = 0;
+};
+
+struct SpikeTrajectoryPoint
+{
+    int trackAge = 0; // 0 = currentTrack, 1 = previous, etc.
+    int sampleLatency = 0;
+    int windowSize = 1;
+    float threshold = 0.0f;
+};
+
+struct SpikeGroupOverlay
+{
+    int groupIndex = 0;
+    SpikeInfo templateSpike{};
+    bool isActive = false;
+    bool isTracking = false;
+    bool hasLastTrial = false;
+    bool lastTrialHit = false;
+    std::vector<SpikeTrajectoryPoint> recentPoints;
+};
+
+struct SpikeExportRow
+{
+    int groupIndex = 0;
+    SpikeInfo info{};
+};
+
+class LfpLatencyProcessor : public GenericProcessor
 
 {
 public:
@@ -103,17 +292,9 @@ public:
     /** The class destructor, used to deallocate memory */
     ~LfpLatencyProcessor();
 
-    /** Indicates if the processor has a custom editor. Defaults to false */
-    // bool hasEditor() const { return true; }
     /** If the processor has a custom editor, this method must be defined to instantiate it. */
     AudioProcessorEditor *createEditor() override;
 
-    /** Optional method that informs the GUI if the processor is ready to function. If false acquisition cannot start. Defaults to true */
-    // bool isReady();
-
-    /** Convenient interface for responding to incoming events. */
-    // NOTE NOT CURRENTLY USED! Events detected in process() instead
-    // void handleEvent (const EventChannel* eventInfo, const MidiMessage& event, int sampleNum) override;
     /** Defines the functionality of the processor.
         The process method is called every time a new data buffer is available.
     */
@@ -133,26 +314,64 @@ public:
     static void loadRecoveryData(std::unordered_map<std::string, juce::String> *valuesMap);
 
     /** Saving custom settings to XML. */
-    virtual void saveCustomParametersToXml(XmlElement *parentElement) override;
+    void saveCustomParametersToXml(XmlElement *parentElement) override;
 
     /** Load custom settings from XML*/
-    virtual void loadCustomParametersFromXml(XmlElement *customParamsXml) override;
+    void loadCustomParametersFromXml(XmlElement *customParamsXml) override;
+
+    void handleTTLEvent(TTLEventPtr event) override;
 
     virtual void createEventChannels();
 
-    // virtual void createSpikeChannels() override;
-
-    /** Optional method called every time the signal chain is refreshed or changed in any way.
-
-        Allows the processor to handle variations in the channel configuration or any other parameter
-        passed down the signal chain. The processor can also modify here the settings structure, which contains
-        information regarding the input and output channels as well as other signal related parameters. Said
-        structure shouldn't be manipulated outside of this method.
-    */
+    /** Optional method called every time the signal chain is refreshed or changed in any way. */
     void updateSettings() override;
 
-    // Channel used for the recording of spike data
-    // virtual void createSpikeChannels() override;
+    bool startAcquisition() override;
+    bool stopAcquisition() override;
+    double getActiveDataSampleRate() const;
+
+    int getTriggerSourceMode() const;
+    void setTriggerSourceMode(int mode);
+    int getTriggerTtlLine() const;
+    void setTriggerTtlLine(int line);
+    float getTriggerRefractoryMs() const;
+    void setTriggerRefractoryMs(float ms);
+    float getArtifactBlankingMs() const;
+    void setArtifactBlankingMs(float ms);
+    float getTriggerThreshold() const;
+    void setTriggerThreshold(float v);
+    float getSuggestedTriggerMax() const;
+    void setSuggestedTriggerMax(float maxVal);
+    bool getAutoCalibrateTriggerOnStart() const;
+    void setAutoCalibrateTriggerOnStart(bool enabled);
+    void startTriggerNoiseCalibration(float durationSec = 2.0f);
+    void cancelTriggerNoiseCalibration();
+    TriggerCalibrationSnapshot getTriggerCalibrationSnapshot() const;
+    int getDataChannelIndex() const;
+    void setDataChannelIndex(int idx);
+    int getTriggerChannelIndex() const;
+    void setTriggerChannelIndex(int idx);
+
+    PersistentUiState getPersistentUiState() const;
+    void setPersistentUiState(const PersistentUiState &state);
+    uint64_t getStateRevision() const;
+    void bumpStateRevision();
+
+    static constexpr int kMaxAuxChannels = 8;
+    bool getShowAuxChannelBar() const;
+    void setShowAuxChannelBar(bool show);
+    std::vector<AuxChannelConfig> getAuxChannelConfigs() const;
+    int getAuxChannelCount() const;
+    int addAuxChannel(const AuxChannelConfig &cfg);
+    void removeAuxChannel(int index);
+    void updateAuxChannel(int index, const AuxChannelConfig &cfg);
+    bool computeAuxChannelAutoScale(int index, int maxTrackAge, float &outMin, float &outMax) const;
+    std::vector<AuxChannelRowSnapshot> getAuxChannelSnapshots(int maxTrackAge, bool onlyVisible = true) const;
+    juce::String getContinuousChannelDisplayName(int channelIndex) const;
+
+    bool getUnitWaveformSnapshot(int groupIndex, WaveformSnapshot &out) const;
+    bool getLiveRoiWaveformSnapshot(int centerSample, int halfWindow, WaveformSnapshot &out) const;
+    void resetUnitWaveformRing(int groupIndex);
 
     /** Method to allow the visualizer to check eventDetection flag*/
     bool checkEventReceived();
@@ -161,32 +380,24 @@ public:
     void resetEventFlag();
 
     /**
-     Returns pointer to first element of latency track data of last (second most current) track. Equivalent to getdataCacheRow(1)
-     - Returns: pointer to first element of last (second most current) latency track
+     Returns pointer to first element of latency track data of last (second most current) track. Equivalent to getdataCacheRow(0)
      */
     float *getdataCacheLastRow();
 
     /**
-     Returns pointer to first lement of raw circular array.
-
-     - Returns: pointer to raw circular array
+     Returns pointer to first element of raw circular array.
      */
     float *getdataCache();
 
     // Sets data channel back to default
     void resetDataChannel();
 
-    // Sets trigger channle to default
+    // Sets trigger channel to default
     void resetTriggerChannel();
 
     /**
-     Returns pointer stored latency track data, one track at a time
-     - Parameter track: index of track (0 being current (earliest) track)
-
-     - Throws: 'std::out_of_range'
-                if 'track' index is out of range
-     - Returns: pointer to first element of latency track
-
+     Returns pointer to stored latency track data, one track at a time (0 being current/latest track).
+     Returns nullptr if track index is out of range.
      */
     float *getdataCacheRow(int track);
 
@@ -199,22 +410,14 @@ public:
     void pushLatencyData(int latency);
 
     int getLatencyData(int track);
-    /*
-    int windowSampleCount;
 
-    float lastWindowPeak;
+    int fifoIndex = 0;
 
-    int samplesAfterStimulus;
- */
-
-    int fifoIndex;
-
-    uint32_t currentTrack;
-    int currentSample;
+    std::atomic<uint32_t> currentTrack{0};
+    int currentSample = 0;
 
     // debug
     float getParameterFloat(int parameterID);
-    // Result makingFile;
 
     // Functions used to save data
     void addMessage(std::string message);
@@ -224,8 +427,14 @@ public:
     void addSpikeGroup(SpikeInfo templateSpike, bool isSelected = false);
     void removeSpikeGroup(int i);
 
-    SpikeGroup *getSpikeGroup(int i);
+    bool getSpikeGroupSnapshot(int i, SpikeGroupSnapshot &out);
     int getSpikeGroupCount();
+    uint32_t getCurrentTrack() const;
+    int getPublishedCurrentSample() const;
+    std::vector<SpikeGroupOverlay> getSpikeGroupOverlays(int maxTrackAge);
+    bool getSelectedUnitRecentHitPeaks(int maxHits, int &outGroupIndex, std::vector<float> &outPeaksUv);
+    float getPeakInWindow(int trackAge, int centerSample, int halfWindow);
+    std::vector<SpikeExportRow> getAllSpikeHistoryForExport();
     int getSelectedSpike();
     void setSelectedSpike(int i);
     void setSelectedSpikeLocation(int loc);
@@ -244,51 +453,109 @@ public:
     float getTrackingDecreaseRate();
     void setTrackingDecreaseRate(float sv);
 
-    ppController *pulsePalController;
+    std::unique_ptr<ppController> pulsePalController;
 
 private:
     friend class ppController;
-    float stimulusVoltage = 0;
+    float stimulusVoltage = 0.0f;
 
-    float trackingIncreaseRate = 0.01;
-    float trackingDecreaseRate = 0.01;
+    std::atomic<int> publishedCurrentSample{0};
+
+    std::atomic<float> trackingIncreaseRate{0.01f};
+    std::atomic<float> trackingDecreaseRate{0.01f};
     // debug
-    float lastReceivedDACPulse;
+    float lastReceivedDACPulse = 0.0f;
 
-    int dataChannel_idx;
-    int triggerChannel_idx;
+    std::atomic<int> dataChannel_idx{0};
+    std::atomic<int> triggerChannel_idx{0};
 
-    int triggerChannel_threshold;
+    int triggerChannel_threshold = 0;
 
-    void timerCallback(int timerID) override;
+    std::atomic<double> activeDataSampleRate{30000.0};
 
-    void trackSpikes(); // updates the currently tracked spike group
+    void trackSpikes(uint32_t ct, uint16_t dataStreamId, int64_t dataBlockStartSample, double dataBlockStartTs, double dataSr, bool forceLock); // updates the currently tracked spike group
+    void emitUnitTextEvent(const std::string &jsonMsg, int64_t spikeSampleNumber, int64_t dataBlockStartSample, double dataSr);
     void trackThreshold();
 
     std::vector<SpikeGroup> spikeGroups; // The groups of spikes that have been traced
-    std::mutex spikeGroups_mutex;
+    mutable std::mutex spikeGroups_mutex;
 
-    std::vector<float> dataCache; // TODO convert to vector.
-    std::vector<int> dataCacheTimestamps;
-    int spikeLocation[DATA_CACHE_SIZE_TRACKS];
+    std::vector<float> dataCache;
+    std::vector<float> currentSweepSigned;
+    std::atomic<uint32_t> currentSweepSignedTrackId{0};
+    std::vector<int64_t> dataCacheTimestamps;
+    std::vector<double> dataCacheTriggerTimestampsSec;
+    std::vector<double> dataCacheSampleRates;
+    std::vector<uint16_t> dataCacheStreamIds;
+    bool sweepActive = false;
+    int spikeLocation[DATA_CACHE_SIZE_TRACKS] = {};
 
-    bool eventReceived;
+    std::atomic<bool> eventReceived{false};
+    int refractorySamplesRemaining = 0;
 
-    EventChannel *pulsePalEventPtr;
-    EventChannel *spikeEventPtr;
+    std::atomic<int> triggerSourceMode{0};
+    std::atomic<int> triggerTtlLine{0};
+    std::atomic<float> triggerRefractoryMs{200.0f};
+    std::atomic<float> artifactBlankingMs{5.0f};
 
-    // int currentSample;
+    std::array<int, 32> pendingTtlTriggerSamples{};
+    size_t numPendingTtlTriggers = 0;
+    uint16_t activeProcessDataStreamId = 0;
+    int64_t activeProcessDataBlockStartSample = 0;
+    double activeProcessDataBlockStartTs = -1.0;
+    double activeProcessDataSr = 30000.0;
+    int activeProcessDataNSamples = 0;
 
-    int samplesPerSubsampleWindow;
+    EventChannel *pulsePalEventPtr = nullptr;
+    EventChannel *spikeEventPtr = nullptr;
+    std::unordered_map<uint16_t, SpikeChannel *> streamSpikeChannels;
 
-    // int currentTrack;
+    std::atomic<int> samplesPerSubsampleWindow{60};
+    std::atomic<int> samplesAfterStimulusStart{0};
 
-    int peakThreshold;
+    int peakThreshold = 0;
 
-    int samplesAfterStimulusStart;
+    std::atomic<float> stimulus_threshold{2.5f};
+    std::atomic<float> suggestedTriggerMax{150.0f};
+    std::atomic<bool> acquisitionActive{false};
+    std::atomic<bool> autoCalibrateTriggerOnStart{true};
+    std::atomic<int> triggerCalibrationState{static_cast<int>(TriggerCalibrationState::Idle)};
+    std::atomic<bool> triggerCalibrationResetRequested{false};
+    std::atomic<float> triggerCalibrationDurationSec{2.0f};
+    std::atomic<float> triggerCalibrationProgress{0.0f};
+    std::atomic<float> lastTriggerNoisePeakAbs{-1.0f};
+    std::atomic<float> lastTriggerNoiseStdAbs{0.0f};
+    std::atomic<float> observedTriggerPeakAbs{-1.0f};
+    std::atomic<uint64_t> triggerCalibrationRevision{0};
 
-    float stimulus_threshold;
+    // Audio-thread-only Welford accumulators for noise calibration
+    int64_t calSampleCount = 0;
+    double calAbsMean = 0.0;
+    double calAbsM2 = 0.0;
+    double calNoisePeakAbs = 0.0;
 
+    static float computeNiceTriggerMax(float rawMax);
+
+    mutable std::mutex persistentState_mutex;
+    PersistentUiState persistentUiState;
+    std::atomic<uint64_t> stateRevision{0};
+
+    struct AuxChannelEntry
+    {
+        AuxChannelConfig config{};
+        int storageSlot = -1;
+    };
+
+    static AuxChannelConfig sanitizeAuxChannelConfig(const AuxChannelConfig &cfg);
+
+    std::atomic<bool> showAuxChannelBar{true};
+    mutable std::mutex auxChannels_mutex;
+    std::vector<AuxChannelEntry> auxChannels;
+    std::array<std::atomic<int>, kMaxAuxChannels> auxSlotChannelIndices{};
+    std::array<std::atomic<uint32_t>, kMaxAuxChannels> auxSlotValidFromTrack{};
+    std::array<std::array<float, DATA_CACHE_SIZE_TRACKS>, kMaxAuxChannels> auxChannelValues{};
+
+    std::mutex messageQueue_mutex;
     std::queue<String> messages;
     std::queue<String> spikes;
 

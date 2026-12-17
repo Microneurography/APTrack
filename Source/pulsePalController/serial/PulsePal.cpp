@@ -28,7 +28,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <math.h>
 #include "PulsePal.h"
 
-#ifdef _WINDOWS_
+#ifdef _WIN32
 #include <windows.h>
 #else
 #include <unistd.h>
@@ -98,13 +98,16 @@ void PulsePal::initialize()
    bool foundDevice = false;
    string path, name;
 
-   for (int i = 0; i<devices.size() && !foundDevice; i++) //AB 29/9/17: cycle through devices to find PulsePal
+   for (size_t i = 0; i < devices.size() && !foundDevice; i++) //AB 29/9/17: cycle through devices to find PulsePal
    {
        int id = devices[i].getDeviceID();
        path = devices[i].getDevicePath();
        name = devices[i].getDeviceName();
 
-       serial.setup(id, 115200);
+       if (!serial.setup(id, 115200))
+       {
+           continue;
+       }
        firmwareVersion = getFirmwareVersionFromPulsePal();
        if (firmwareVersion > 0)
        {
@@ -233,7 +236,7 @@ void PulsePal::setInterPulseInterval(uint8_t channel, float timeInSeconds)
     uint32_t timeInCycles = (uint32_t)(timeInSeconds * CycleFreq);
     constrain(&timeInCycles, 1, MAX_Cycles);
     program(channel, 7, timeInCycles);
-    PulsePal::currentOutputParams[channel].interPhaseInterval = timeInSeconds;
+    PulsePal::currentOutputParams[channel].interPulseInterval = timeInSeconds;
 }
 
 void PulsePal::setBurstDuration(uint8_t channel, float timeInSeconds)
@@ -309,7 +312,7 @@ void PulsePal::program(uint8_t channel, uint8_t paramCode, uint32_t paramValue)
     message[4] = (paramValue & 0xff);
     message[5] = (paramValue & 0xff00) >> 8;
     message[6] = (paramValue & 0xff0000) >> 16;
-    message[7] = (paramValue & 0xff00000) >> 24;
+    message[7] = (paramValue & 0xff000000u) >> 24;
     serial.writeBytes(message, 8);
     //std::cout << "Message 2: " << (int) message2[0] << " " << (int) message2[1] << " " << (int) message2[2] <<  " " << (int) message2[3] << (int) message2[4] << (int) message2[5] << (int) message2[6] << (int) message2[7] << std::endl;
 }

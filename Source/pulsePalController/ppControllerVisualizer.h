@@ -25,6 +25,7 @@
 #pragma once
 #include <EditorHeaders.h>
 #include <functional>
+#include <memory>
 #include "serial/PulsePal.h"
 #include "../LfpLatencyProcessor.h"
 
@@ -49,29 +50,39 @@ public:
     void initialize();
 
 private:
-    String formatTimeLeftToString(RelativeTime step_secondsRemaining, float step_duration);
+    static String formatSecondsToClock(int totalSeconds);
+    static String formatTimeLeftToString(RelativeTime step_secondsRemaining, float step_duration);
 
-    ScopedPointer<TextEditor> protocolStepSummary_text;
-    ScopedPointer<Label> protocolStepSummary_label;
+    void updateStartStopButtonStyle(bool isRunning);
+    void updateConnectionButtonText(bool connected);
 
-    ScopedPointer<TextEditor> protocolTimeLeft_text;
-    ScopedPointer<Label> protocolTimeLeft_label;
+    std::unique_ptr<TextButton> getFileButton;
+    std::unique_ptr<TextButton> startStopButton;
+    std::unique_ptr<TextEditor> fileName_text;
+    std::unique_ptr<TextButton> reconnect_button;
 
-    ScopedPointer<TextEditor> protocolStepTimeLeft_text;
-    ScopedPointer<Label> protocolStepTimeLeft_label;
-
-    ScopedPointer<TextEditor> protocolStepComment_text;
-    ScopedPointer<Label> protocolStepComment_label;
-
-    ScopedPointer<UtilityButton> getFileButton;
-    ScopedPointer<UtilityButton> startStopButton;
-    ScopedPointer<TextEditor> fileName_text;
-    ScopedPointer<TextButton> reconnect_button;
-    LfpLatencyProcessor *processor;
-    ppController *controller;
+    LfpLatencyProcessor *processor = nullptr;
+    ppController *controller = nullptr;
     File lastFilePath;
 
     void timerCallback(int timerID) override;
 
-    bool pulsePalConnected;
+    bool pulsePalConnected = false;
+    bool uStepperConnected = false;
+    bool lastRunningState = false;
+
+    String stepSummaryText = "No protocol loaded";
+    String stepTimeText = "--:-- / --:--";
+    String totalTimeText = "--:-- / --:--";
+    String commentText = "-";
+    float stepProgress = 0.0f;
+    float totalProgress = 0.0f;
+
+    juce::Rectangle<int> headerBounds;
+    juce::Rectangle<int> ppPillBounds;
+    juce::Rectangle<int> usPillBounds;
+    juce::Rectangle<int> stepSummaryBounds;
+    juce::Rectangle<int> stepRowBounds;
+    juce::Rectangle<int> totalRowBounds;
+    juce::Rectangle<int> commentRowBounds;
 };

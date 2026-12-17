@@ -31,8 +31,13 @@
 LfpLatencyLabelTextEditor::LfpLatencyLabelTextEditor(const String &labelText)
 {
     label = new Label("Label", labelText);
-    label->setColour(juce::Label::textColourId, juce::Colours::white);
+    label->setColour(juce::Label::textColourId, juce::Colour(0xffd0d6e0));
     textEditor = new TextEditor("TextEditor");
+    textEditor->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff262930));
+    textEditor->setColour(juce::TextEditor::textColourId, juce::Colour(0xffe8ecf2));
+    textEditor->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff4a4f59));
+    textEditor->setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0xff6b8afd));
+    textEditor->setReadOnly(true);
 
     label->setJustificationType(juce::Justification::centred);
     label->attachToComponent(textEditor, true);
@@ -49,16 +54,22 @@ void LfpLatencyLabelTextEditor::resized()
 
 void LfpLatencyLabelTextEditor::setTextEditorText(const String &newText)
 {
-    textEditor->setText(newText);
+    textEditor->setText(newText, false);
 }
 
 // -------------------------------------------------------------
 LfpLatencyLabelSlider::LfpLatencyLabelSlider(const String &labelText)
 {
     label = new Label("Label", labelText);
-    label->setColour(juce::Label::textColourId, juce::Colours::white);
+    label->setColour(juce::Label::textColourId, juce::Colour(0xffd0d6e0));
     slider = new Slider(Slider::Rotary, Slider::TextBoxRight);
     slider->setName(labelText);
+    slider->setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xff262930));
+    slider->setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xffe8ecf2));
+    slider->setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0xff4a4f59));
+    slider->setColour(juce::Slider::rotarySliderFillColourId, juce::Colour(0xff6b8afd));
+    slider->setColour(juce::Slider::rotarySliderOutlineColourId, juce::Colour(0xff3a3f4a));
+    slider->setColour(juce::Slider::thumbColourId, juce::Colour(0xffe8ecf2));
 
     label->setJustificationType(juce::Justification::centred);
     label->attachToComponent(slider, true);
@@ -93,9 +104,9 @@ double LfpLatencyLabelSlider::getSliderMinimum() const
     return slider->getMinimum();
 }
 
-void LfpLatencyLabelSlider::setSliderValue(double newValue)
+void LfpLatencyLabelSlider::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue, juce::NotificationType::dontSendNotification);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelSlider::getSliderValue() const
@@ -146,9 +157,9 @@ double LfpLatencyLabelHorizontalSlider::getSliderMinimum() const
     return slider->getMinimum();
 }
 
-void LfpLatencyLabelHorizontalSlider::setSliderValue(double newValue)
+void LfpLatencyLabelHorizontalSlider::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelHorizontalSlider::getSliderValue() const
@@ -156,9 +167,9 @@ double LfpLatencyLabelHorizontalSlider::getSliderValue() const
     return slider->getValue();
 }
 
-void LfpLatencyLabelHorizontalSlider::setSliderMaxValue(double newValue)
+void LfpLatencyLabelHorizontalSlider::setSliderMaxValue(double newValue, juce::NotificationType notification)
 {
-    slider->setMaxValue(newValue);
+    slider->setMaxValue(newValue, notification);
 }
 
 double LfpLatencyLabelHorizontalSlider::getSliderMaxValue() const
@@ -166,9 +177,9 @@ double LfpLatencyLabelHorizontalSlider::getSliderMaxValue() const
     return slider->getMaxValue();
 }
 
-void LfpLatencyLabelHorizontalSlider::setSliderMinValue(double newValue)
+void LfpLatencyLabelHorizontalSlider::setSliderMinValue(double newValue, juce::NotificationType notification)
 {
-    slider->setMinValue(newValue);
+    slider->setMinValue(newValue, notification);
 }
 
 double LfpLatencyLabelHorizontalSlider::getSliderMinValue() const
@@ -304,9 +315,9 @@ void LfpLatencyLabelSliderNoTextBox::addSliderListener(Slider::Listener *listene
     slider->addListener(listener);
 }
 
-void LfpLatencyLabelSliderNoTextBox::setSliderValue(double newValue)
+void LfpLatencyLabelSliderNoTextBox::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelSliderNoTextBox::getSliderValue() const
@@ -333,8 +344,6 @@ void LfpLatencyLabelLinearVerticalSliderNoTextBox::resized()
     auto area = getLocalBounds();
     auto sliderWidth = 15;
     slider->setBounds(area.removeFromLeft(sliderWidth));
-    // auto labelHeight = 24;
-    // label->setBounds(area.removeFromBottom(labelHeight));
 }
 
 void LfpLatencyLabelLinearVerticalSliderNoTextBox::setSliderRange(double newMinimum, double newMaximum, double newInterval)
@@ -347,9 +356,9 @@ void LfpLatencyLabelLinearVerticalSliderNoTextBox::addSliderListener(Slider::Lis
     slider->addListener(listener);
 }
 
-void LfpLatencyLabelLinearVerticalSliderNoTextBox::setSliderValue(double newValue)
+void LfpLatencyLabelLinearVerticalSliderNoTextBox::setSliderValue(double newValue, juce::NotificationType notification)
 {
-    slider->setValue(newValue, juce::NotificationType::dontSendNotification);
+    slider->setValue(newValue, notification);
 }
 
 double LfpLatencyLabelLinearVerticalSliderNoTextBox::getSliderValue() const
@@ -363,8 +372,6 @@ LfpLatencySearchBox::LfpLatencySearchBox(const LfpLatencyProcessorVisualizerCont
 
 void LfpLatencySearchBox::paint(Graphics &g)
 {
-    // Ideally this would map directly to the same scaling as the visualizer window. move back into original render?
-
     Colour colour;
     float x, y, width, height;
     std::tie(x, y, width, height, colour) = content.getSearchBoxInfo();
@@ -373,14 +380,9 @@ void LfpLatencySearchBox::paint(Graphics &g)
     auto area = getLocalBounds().toFloat();
     x = jmap(x, 0.0f, (float)spectrogram.getImageWidth(), area.getX(), area.getRight());
     width = jmap(width, 0.0f, (float)spectrogram.getImageWidth(), area.getX(), area.getRight());
-    // this is very confusing. it also doesn't work as the range of the slider isn't from 0->top of image. this leads to a small (and annoying) offset.
     y = jmap(y, 0.0f, (float)spectrogram.getImageHeight(), area.getY(), area.getBottom());
-    height = jmap(height, 0.0f, (float)spectrogram.getImageHeight() * content.getSubsamplesPerWindow(), area.getY(), area.getBottom());
+    height = jmap(height, 0.0f, (float)spectrogram.getImageHeight() * std::max(1, content.getSubsamplesPerWindow()), area.getY(), area.getBottom());
 
-    auto cornerSize = 1;
-    auto lineThickness = 2;
     g.fillRect(x, y - (height / 2), width * 2, 2.0f);
     g.fillRect(x, y + (height / 2), width * 2, 2.0f);
-    // g.drawLine(x,y+(height/2),x+width,y+(height/2));
-    // g.drawRoundedRectangle(x, y-(height/2), width, height, cornerSize, lineThickness);
 }

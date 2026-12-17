@@ -27,96 +27,64 @@
 
 LfpLatencyOtherControlPanel::LfpLatencyOtherControlPanel(LfpLatencyProcessorVisualizerContentComponent *content)
 {
-    outline = new GroupComponent("Other control");
     options = new TextButton("Options");
-    // setup = new TextButton("Setup");
-    // colorStyle = new LfpLatencyLabelComboBox("Color Style Combination");
-    // extendedColorScale = new LfpLatencyLabelToggleButton("Extended Scale");
-    // triggerChannel = new LfpLatencyLabelComboBox("Trigger Channel");
-    // dataChannel = new LfpLatencyLabelComboBox("Data Channel");
-    // trackSpike = new LfpLatencyLabelToggleButton("Track Spike");
-    // trackThreshold = new LfpLatencyLabelToggleButton("Track Threshold");
-
     options->addListener(content);
-    options->setColour(TextButton::ColourIds::buttonColourId, Colours::lightgrey);
+    options->setColour(TextButton::ColourIds::buttonColourId, juce::Colour(0xff3c4452));
+    options->setColour(TextButton::ColourIds::textColourOffId, juce::Colour(0xffe8ecf2));
 
-    // setup->addListener(content);
-    // setup->setColour(TextButton::ColourIds::buttonColourId, Colours::lightgrey);
+    triggerSummaryLabel = std::make_unique<Label>("TriggerSummary", "Trig: --");
+    triggerSummaryLabel->setColour(Label::textColourId, juce::Colour(0xffd0d6e0));
+    triggerSummaryLabel->setFont(juce::Font(juce::FontOptions(11.5f)));
+    triggerSummaryLabel->setJustificationType(juce::Justification::centredLeft);
+    triggerSummaryLabel->setMinimumHorizontalScale(0.75f);
 
-    // colorStyle->addComboBoxItem("WHOT", 1);
-    // colorStyle->addComboBoxItem("BHOT", 2);
-    // colorStyle->addComboBoxItem("WHOT,PLAIN", 3);
-    // colorStyle->addComboBoxItem("BHOT,PLAIN", 4);
-    // colorStyle->setComboBoxSelectedId(1);
-
-    // extendedColorScale->addToggleButtonListener(content);
-
-    // triggerChannel->setComboBoxTextWhenNothingSelected("None");
-    // triggerChannel->addComboBoxSectionHeading("Trigger");
-
-    // dataChannel->setComboBoxTextWhenNothingSelected("None");
-    // dataChannel->addComboBoxSectionHeading("Data");
-
-    // trackSpike->addToggleButtonListener(content);
-
-    // trackThreshold->addToggleButtonListener(content);
-    // trackThreshold->setEnabled(getTrackSpikeToggleState());
-
-    addAndMakeVisible(outline);
+    addAndMakeVisible(triggerSummaryLabel.get());
     addAndMakeVisible(options);
-    addAndMakeVisible(setup);
-    // addAndMakeVisible(colorStyle);
-    // addAndMakeVisible(extendedColorScale);
-    // addAndMakeVisible(triggerChannel);
-    // addAndMakeVisible(dataChannel);
-    // addAndMakeVisible(trackSpike);
-    // addAndMakeVisible(trackThreshold);
+}
+
+void LfpLatencyOtherControlPanel::paint(Graphics &g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    g.setColour(juce::Colour(0xff343840));
+    g.fillRoundedRectangle(bounds, 4.0f);
+    g.setColour(juce::Colour(0xff4a4f59));
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 }
 
 void LfpLatencyOtherControlPanel::resized()
 {
-    auto area = getLocalBounds();
-    outline->setBounds(area);
+    auto area = getLocalBounds().reduced(6);
 
-    auto borderWidth = 20;
-    area = area.withSizeKeepingCentre(getWidth() - 2 * borderWidth, getHeight() - 2 * borderWidth);
+    const int buttonWidth = 96;
+    const int buttonHeight = 24;
+    if (options != nullptr)
+    {
+        options->setBounds(area.removeFromRight(buttonWidth).withSizeKeepingCentre(buttonWidth, buttonHeight));
+    }
 
-    auto buttonHeight = 24;
-    auto buttonWidth = 120;
-    auto buttonArea = area.removeFromTop(buttonHeight);
-    auto optionsArea = buttonArea.withSizeKeepingCentre(buttonWidth, buttonHeight);
-    options->setBounds(optionsArea);
-    // auto setupArea = buttonArea.withSizeKeepingCentre(buttonWidth, buttonHeight);
-    // setup->setBounds(setupArea);
+    area.removeFromRight(6);
+    if (triggerSummaryLabel != nullptr)
+    {
+        triggerSummaryLabel->setBounds(area);
+    }
+}
 
-    /*
-    auto rightSideArea = area.removeFromRight(area.getWidth() / 2);
-
-    // Left
-    auto itemHeight = 24;
-    auto itemVerticalSpace = 5;
-    colorStyle->setBounds(area.removeFromTop(itemHeight));
-    area.removeFromTop(itemVerticalSpace);
-    extendedColorScale->setBounds(area.removeFromTop(itemHeight));
-    area.removeFromTop(itemVerticalSpace);
-    triggerChannel->setBounds(area.removeFromTop(itemHeight));
-    area.removeFromTop(itemVerticalSpace);
-    dataChannel->setBounds(area.removeFromTop(itemHeight));
-    area.removeFromTop(itemVerticalSpace);
-    trackSpike->setBounds(area.removeFromTop(itemHeight));
-    area.removeFromTop(itemVerticalSpace);
-    trackThreshold->setBounds(area.removeFromTop(itemHeight));
-    */
+void LfpLatencyOtherControlPanel::setTriggerSummaryText(const String &text)
+{
+    if (triggerSummaryLabel != nullptr)
+    {
+        triggerSummaryLabel->setText(text, juce::dontSendNotification);
+    }
 }
 
 Rectangle<int> LfpLatencyOtherControlPanel::getOptionsBoundsInPanelParent() const
 {
-    return getBoundsInPanelParent(options->getBounds());
+    return getBoundsInPanelParent(options != nullptr ? options->getBounds() : Rectangle<int>());
 }
 
 Rectangle<int> LfpLatencyOtherControlPanel::getSetupBoundsInPanelParent() const
 {
-    return getBoundsInPanelParent(setup->getBounds());
+    return getBoundsInPanelParent(setup != nullptr ? setup->getBounds() : (options != nullptr ? options->getBounds() : Rectangle<int>()));
 }
 
 std::map<String, Rectangle<int>> LfpLatencyOtherControlPanel::getTableBounds() const

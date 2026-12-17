@@ -27,6 +27,7 @@
 #define LFPLATENCYPROCESSORVISUALIZER_H_INCLUDED
 
 #include <VisualizerEditorHeaders.h>
+#include <cstdint>
 #include "LfpLatencyProcessor.h"
 #include "LfpLatencyProcessorVisualizerContentComponent.h"
 
@@ -51,7 +52,7 @@ public:
     void refreshState() override;
 
     /** Called when parameters of underlying data processor are changed.*/
-    void update() override;
+    void updateSettings() override;
 
     /** Called instead of "repaint" to avoid redrawing underlying components if not necessary.*/
     void refresh() override;
@@ -68,75 +69,18 @@ public:
     /** Shuffle spectrogram to left*/
     void updateSpectrogram();
 
-    /*Update spike info structs*/
-    void updateSpikeInfo(int i);
-
-    /*Set settings to right level to find spike*/
-    void setConfig(int i);
     void loadCustomParametersFromXml(XmlElement *xml) override;
+
 private:
-    struct spikeinfo
-    {
-        float *lastRowData;
-        int searchBoxLocationAbsolute; // Search Box Location Absolute (not sure what this is for, doesn't seem to change?)
-        int searchBoxWidthAbsolute;    // Search Box Width Absolute
-        float MAXLEVEL;
-        int SearchLocationAbsolute; // Search Location Absolute
-        int SearchLocationRelative; // Search Box Location Relative
-        int startingSample;
-        int searchBoxLocation;
-        int subsamples;
-        int searchBoxWidth;
-        float firingNumber = 0;
-        Array<float> firingNumbers;
-        float firingProbability = 0;
-        bool isFull = false;
-        float stimVol = 0;
-        float bigStim = 0;
-        bool thresholdFull = false; // not sure what this does.
-    };
-
-    float level;
-
-    int missCounter;
-
-    int hitCounter;
-
-    int prevLocation;
-
-    float lastWindowPeak;
-
-    int windowSampleCount;
-
-    spikeinfo SL[4]; // spikeLocations
-
-    int lastSearchBoxLocation;
-
-    Array<int> availableSpace = {0, 1, 2, 3};
-
-    Array<int> availableThresholdSpace = {0, 1, 2, 3};
-
-    int q = 0;
-
-    int i;
-
-    // int draw_imageHeight;
-    // int draw_rightHandEdge;
-
     // Pointer to processor
-    LfpLatencyProcessor *processor;
+    LfpLatencyProcessor *processor = nullptr;
+    uint64_t lastSeenStateRevision = 0;
 
     friend class LfpLatencyProcessorVisualizerContentComponent;
     friend class TableContent;
-    // friend class TableContent::UpdatingTextColumnComponent;
-    // friend class TableContent::SelectableColumnComponent;
 
-    // This component contains all components and graphics that were added using Projucer.
-    // It's bounds initially have same bounds as the canvas itself.
     LfpLatencyProcessorVisualizerContentComponent content;
 
-    // ScopedPointer<LookAndFeel> m_contentLookAndFeel;
-    // ========================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LfpLatencyProcessorVisualizer);
 };
 

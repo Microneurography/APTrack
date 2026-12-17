@@ -25,31 +25,34 @@
 
 #include "LfpLatencyProcessorVisualizer.h"
 #include "LfpLatencyProcessor.h"
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <sstream>
 
-LfpLatencyProcessorVisualizer::LfpLatencyProcessorVisualizer(LfpLatencyProcessor *processor_pointer) : content(processor_pointer)
+LfpLatencyProcessorVisualizer::LfpLatencyProcessorVisualizer(LfpLatencyProcessor *processor_pointer)
+    : Visualizer(processor_pointer), content(processor_pointer)
 {
-    // m_contentLookAndFeel = new LOOKANDFEELCLASSNAME();
-    // content.setLookAndFeel (m_contentLookAndFeel);
     addAndMakeVisible(&content);
 
-    // Set Visualizer refresh rate
-    refreshRate = 100; // 5 Hz default refresh rate
+    // Set Visualizer refresh rate (20 Hz)
+    refreshRate = 20;
 
     startCallbacks();
 
     // Store pointer to processor
     processor = processor_pointer;
+    lastSeenStateRevision = processor ? processor->getStateRevision() : 0;
 }
 
 LfpLatencyProcessorVisualizer::~LfpLatencyProcessorVisualizer()
 {
     processor = nullptr;
-    stopCallbacks(); // MM For the time being...
+    stopCallbacks();
 }
 
 void LfpLatencyProcessorVisualizer::resized()
 {
-    std::cout << "LfpLatencyProcessorVisualizer::resized" << std::endl;
     content.setBounds(getLocalBounds());
 }
 
@@ -57,63 +60,55 @@ void LfpLatencyProcessorVisualizer::refreshState()
 {
 }
 
-void LfpLatencyProcessorVisualizer::update()
+void LfpLatencyProcessorVisualizer::updateSettings()
 {
+    if (processor == nullptr)
+    {
+        return;
+    }
 
-    // Get number of availiable channels and update label
-    int numAvailiableChannels = processor->getTotalContinuousChannels(); // processor->getTotalDataChannels();
+    const int numAvailiableChannels = processor->getTotalContinuousChannels();
 
-    std::cout << "LfpLatencyProcessorVisualizer::numAvailiableChannels" << numAvailiableChannels << std::endl;
-
-    // Populate combobox with new channels, keep current selection if availiable
-    //  get current selection
-    int last_triggerChannelId = content.triggerChannelComboBox->getSelectedId();
-    int last_dataChannelID = content.dataChannelComboBox->getSelectedId();
-
-    // Clear old values and repopulate combobox
-    content.triggerChannelComboBox->clear();
-    content.dataChannelComboBox->clear();
+    content.triggerChannelComboBox->clear(juce::dontSendNotification);
+    content.dataChannelComboBox->clear(juce::dontSendNotification);
 
     content.triggerChannelComboBox->addSectionHeading("Trigger");
     content.dataChannelComboBox->addSectionHeading("Data");
 
     for (int ii = 0; ii < numAvailiableChannels; ii++)
     {
-        auto datastream = processor->getContinuousChannel(ii);
-        content.triggerChannelComboBox->addItem(datastream->getName(), ii + 1);
-        content.dataChannelComboBox->addItem(datastream->getName(), ii + 1);
-        // if (processor->getDataStream(ii)->get->getChannelType() == DataChannel::HEADSTAGE_CHANNEL)
-        // {
-        // 	content.triggerChannelComboBox->addItem("CH" + String(ii + 1), ii + 1);
-        // 	content.dataChannelComboBox->addItem("CH" + String(ii + 1), ii + 1);
-        // }
-        // else if (processor->getDataChannel(ii)->getChannelType() == DataChannel::ADC_CHANNEL)
-        // {
-        // 	content.triggerChannelComboBox->addItem("ADC" + String(ii + 1), ii + 1);
-        // 	//content.dataChannelComboBox->addItem("ADC" + String(ii + 1), ii + 1);
-        // }
+        auto *datastream = processor->getContinuousChannel(ii);
+        const String chanName = (datastream != nullptr) ? datastream->getName() : ("Ch " + String(ii + 1));
+        content.triggerChannelComboBox->addItem(chanName, ii + 1);
+        content.dataChannelComboBox->addItem(chanName, ii + 1);
     }
-    // If channel still availaible, keep selection, otherwise no don't select anything
-    // Trigger chanel combobox
-    if (content.triggerChannelComboBox->getNumItems() <= last_triggerChannelId)
+
+    if (numAvailiableChannels > 0)
     {
-        content.triggerChannelComboBox->setSelectedId(last_triggerChannelId);
+        const int storedTrigIdx = processor->getTriggerChannelIndex();
+        const int trigIdx = std::clamp(storedTrigIdx, 0, numAvailiableChannels - 1);
+        if (trigIdx != storedTrigIdx)
+        {
+            processor->setTriggerChannelIndex(trigIdx);
+        }
+        content.triggerChannelComboBox->setSelectedId(trigIdx + 1, juce::dontSendNotification);
+
+        const int storedDataIdx = processor->getDataChannelIndex();
+        const int dataIdx = std::clamp(storedDataIdx, 0, numAvailiableChannels - 1);
+        if (dataIdx != storedDataIdx)
+        {
+            processor->setDataChannelIndex(dataIdx);
+        }
+        content.dataChannelComboBox->setSelectedId(dataIdx + 1, juce::dontSendNotification);
     }
     else
     {
-        content.triggerChannelComboBox->setSelectedId(0);
-        processor->resetTriggerChannel();
+        content.triggerChannelComboBox->setSelectedId(0, juce::dontSendNotification);
+        content.dataChannelComboBox->setSelectedId(0, juce::dontSendNotification);
     }
-    // data channel combobox
-    if (content.dataChannelComboBox->getNumItems() <= last_dataChannelID)
-    {
-        content.dataChannelComboBox->setSelectedId(last_dataChannelID);
-    }
-    else
-    {
-        content.triggerChannelComboBox->setSelectedId(0);
-        processor->resetDataChannel();
-    }
+
+    content.updateTriggerControlStates();
+    content.updateTriggerSummary();
 }
 
 void LfpLatencyProcessorVisualizer::refresh()
@@ -133,57 +128,132 @@ void LfpLatencyProcessorVisualizer::endAnimation()
 
 void LfpLatencyProcessorVisualizer::timerCallback()
 {
-
-    // #TODO: properly define the parameters (for easy save/load)
-    // #TODO: Why is this calle deach time the page refreshes?
-    // #TODO: move away from this methodology.
-
-    processor->changeParameter(1, content.subsamplesPerWindow);
-    processor->changeParameter(2, content.startingSample);
-    processor->changeParameter(3, content.triggerChannelComboBox->getSelectedId() - 1);  // pass channel Id -1 = channel index
-    processor->changeParameter(4, content.dataChannelComboBox->getSelectedId() - 1);     // pass channel Id -1 = channel index
-    processor->changeParameter(5, content.rightMiddlePanel->getTriggerThresholdValue()); // pass channel Id -1 = channel index
-
-    // update spike tracking details
-    content.stimulusVoltageSlider->setValue(processor->pulsePalController->getStimulusVoltage(), juce::NotificationType::dontSendNotification);
-    content.stimulusVoltage_text->setText(std::to_string(content.stimulusVoltageSlider->getValue()));
-
-    content.stimulusVoltageSlider->setMaxValue(processor->pulsePalController->getMaxStimulusVoltage(), juce::NotificationType::dontSendNotification);
-    content.stimulusVoltageMax_text->setText(std::to_string(content.stimulusVoltageSlider->getMaxValue()));
-
-    content.stimulusVoltageSlider->setMinValue(processor->pulsePalController->getMinStimulusVoltage(), juce::NotificationType::dontSendNotification);
-    content.stimulusVoltageMin_text->setText(std::to_string(content.stimulusVoltageSlider->getMinValue()));
-
-    content.trackSpike_DecreaseRate_Slider->setValue(processor->getTrackingDecreaseRate(), juce::NotificationType::dontSendNotification);
-    content.trackSpike_IncreaseRate_Slider->setValue(processor->getTrackingIncreaseRate(), juce::NotificationType::dontSendNotification);
-    // Update spectrogram image
-    updateSpectrogram();
-    content.spikeTracker->updateContent();
-    std::ostringstream ss_ms_latency;
-    ss_ms_latency << std::fixed << std::setprecision(2) << (content.getSearchBoxSampleLocation() * 1000) / CoreServices::getGlobalSampleRate();
-    content.rightMiddlePanel->setROISpikeLatencyText(ss_ms_latency.str());
-    // content.rightMiddlePanel->setROISpikeMagnitudeText("NaN");
-    int i = processor->getSelectedSpike();
-    if (i >= 0)
+    if (processor == nullptr)
     {
-        // TODO: there should be a method that syncs the UI with the templateSpike.
-        auto ts = processor->getSpikeGroup(i)->templateSpike;
-        auto spikeVal = ts.spikeSampleLatency;
-
-        content.setSearchBoxSampleLocation(spikeVal);
-
-        content.spectrogramControlPanel->setSearchBoxWidthValue(ts.windowSize);
-        content.spectrogramControlPanel->setDetectionThresholdValue(ts.threshold); // #TODO: this should be getter/setter
+        return;
     }
+
+    const uint64_t rev = processor->getStateRevision();
+    if (rev != lastSeenStateRevision)
+    {
+        lastSeenStateRevision = rev;
+        content.syncFromProcessorState();
+    }
+
+    processor->changeParameter(1, static_cast<float>(content.subsamplesPerWindow));
+    processor->changeParameter(2, static_cast<float>(content.startingSample));
+
+    if (content.stimulusPanel != nullptr)
+    {
+        if (processor->pulsePalController)
+        {
+            const float sv = processor->pulsePalController->getStimulusVoltage();
+            const float maxSv = processor->pulsePalController->getMaxStimulusVoltage();
+            const float minSv = processor->pulsePalController->getMinStimulusVoltage();
+            content.stimulusPanel->setVoltageState(sv, minSv, maxSv, false);
+        }
+
+        content.stimulusPanel->setTrackingRates(processor->getTrackingIncreaseRate(),
+                                                processor->getTrackingDecreaseRate(),
+                                                false);
+
+        bool anyTracking = false;
+        const int groupCount = processor->getSpikeGroupCount();
+        for (int i = 0; i < groupCount; ++i)
+        {
+            SpikeGroupSnapshot sgSnap;
+            if (processor->getSpikeGroupSnapshot(i, sgSnap) && sgSnap.isTracking)
+            {
+                anyTracking = true;
+                break;
+            }
+        }
+        content.stimulusPanel->setTrackingActive(anyTracking);
+    }
+
+    const double activeSr = processor->getActiveDataSampleRate();
+    const float sampleRate = (std::isfinite(activeSr) && activeSr > 0.0)
+                                 ? static_cast<float>(activeSr)
+                                 : 30000.0f;
+    content.setSampleRate(static_cast<double>(sampleRate));
+
+    int activeCenterSample = content.getSearchBoxSampleLocation();
+    int activeHalfWidth = content.getSearchBoxWidth();
+    float activeDetThresh = content.getDetectionThreshold();
+    juce::Colour activeColour(0xff4fc3f7);
+
+    const int selectedIdx = processor->getSelectedSpike();
+    if (selectedIdx >= 0)
+    {
+        SpikeGroupSnapshot snapshot;
+        if (processor->getSpikeGroupSnapshot(selectedIdx, snapshot))
+        {
+            content.setSearchBoxSampleLocation(snapshot.templateSpike.spikeSampleLatency);
+            content.searchBoxWidth = std::clamp(snapshot.templateSpike.windowSize, 1, 1000);
+            content.spectrogramControlPanel->setSearchBoxWidthValue(snapshot.templateSpike.windowSize, juce::dontSendNotification);
+            content.detectionThreshold = snapshot.templateSpike.threshold;
+            content.spectrogramControlPanel->setDetectionThresholdValue(snapshot.templateSpike.threshold, juce::dontSendNotification);
+
+            activeCenterSample = snapshot.templateSpike.spikeSampleLatency;
+            activeHalfWidth = snapshot.templateSpike.windowSize;
+            activeDetThresh = snapshot.templateSpike.threshold;
+            activeColour = getSpikeGroupColour(selectedIdx);
+        }
+    }
+
+    // Update spectrogram image and ROI waveform inset
+    updateSpectrogram();
+    if (content.waveformPanel != nullptr)
+    {
+        content.waveformPanel->updateWaveform(*processor,
+                                              selectedIdx,
+                                              activeCenterSample,
+                                              activeHalfWidth,
+                                              activeDetThresh,
+                                              activeColour);
+    }
+    content.spikeTracker->updateContent();
+
+    std::ostringstream ss_ms_latency;
+    ss_ms_latency << std::fixed << std::setprecision(2) << (static_cast<float>(content.getSearchBoxSampleLocation()) * 1000.0f) / sampleRate;
+    content.rightMiddlePanel->setROISpikeLatencyText(ss_ms_latency.str());
+
+    const float roiPeak = processor->getPeakInWindow(0, content.getSearchBoxSampleLocation(), content.getSearchBoxWidth());
+    content.rightMiddlePanel->setROISpikeMagnitudeText(roiPeak >= 0.0f ? String(roiPeak, 1).toStdString() : "--");
+    content.updateTriggerSummary();
 
     if (processor->checkEventReceived())
     {
         processor->resetEventFlag();
-        // processTrack();
+        content.spectrogramPanel->notifyTriggerReceived(processor->getCurrentTrack());
         content.spikeTracker->visibilityChanged();
     }
 
-    // Refresh canvas (redraw)
+    int targetIdx = selectedIdx;
+    if (targetIdx < 0)
+    {
+        targetIdx = processor->getTrackingSpike();
+    }
+
+    bool hasTarget = false;
+    bool hasTrial = false;
+    bool lastHit = false;
+    if (targetIdx >= 0)
+    {
+        const auto overlays = processor->getSpikeGroupOverlays(1);
+        for (const auto &ov : overlays)
+        {
+            if (ov.groupIndex == targetIdx)
+            {
+                hasTarget = true;
+                hasTrial = ov.hasLastTrial;
+                lastHit = ov.lastTrialHit;
+                break;
+            }
+        }
+    }
+    content.spectrogramPanel->setSpikeStatus(hasTarget, hasTrial, lastHit);
+
     refresh();
 }
 
@@ -192,16 +262,11 @@ void LfpLatencyProcessorVisualizer::updateSpectrogram()
     content.spectrogramPanel->updateSpectrogram(*processor, content);
 }
 
-// Sets config to one used when spike was first found, TODO: Get rid of this, allow adjustment of settings while tracking?
-void LfpLatencyProcessorVisualizer::setConfig(int i)
+void LfpLatencyProcessorVisualizer::loadCustomParametersFromXml(XmlElement * /*xml*/)
 {
-
-    if (SL[i].isFull)
+    if (processor != nullptr)
     {
-        content.spectrogramControlPanel->setStartingSampleValue(SL[i].startingSample);
-        content.spectrogramControlPanel->setSubsamplesPerWindowValue(SL[i].subsamples);
-        content.spectrogramControlPanel->setSearchBoxWidthValue(SL[i].searchBoxWidth);
+        lastSeenStateRevision = processor->getStateRevision();
+        content.syncFromProcessorState();
     }
 }
-
-void LfpLatencyProcessorVisualizer::loadCustomParametersFromXml(XmlElement *xml) {}

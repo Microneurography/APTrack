@@ -1,50 +1,71 @@
-name: Build LfpLatency on windows
-on: 
+name: Build APTrack (Windows)
+
+on:
   push:
     tags:
-      - v*
-jobs:
+      - 'v*'
+      - 'V*'
+  workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
   build:
-    name: Compile action
-    runs-on: windows-latest
+    name: Build Windows
+    runs-on: windows-2022
     steps:
-      - name: Checkout
-        uses: actions/checkout@v2
+      - name: Checkout plugin
+        uses: actions/checkout@v4
         with:
           path: OEPlugins/OE-plugin-latency-tracker
-     
-      - name: Checkout
-        uses: actions/checkout@v2
+
+      - name: Checkout Open Ephys GUI
+        uses: actions/checkout@v4
         with:
           repository: open-ephys/plugin-GUI
           path: plugin-GUI
-          ref: v0.6.4
-          
-      - name: Add msbuild to PATH
-        uses: microsoft/setup-msbuild@v1.0.2
-        
-      - name: setup env
-        working-directory: plugin-GUI/Build
-        run: |   
-         cmake -G "Visual Studio 17 2022" -A x64 ..
-         curl -L -o oebuild.zip https://github.com/open-ephys/plugin-GUI/releases/download/v0.6.4/open-ephys-v0.6.4-windows.zip
-         7z x oebuild.zip
-         mkdir Release
-         mv open-ephys/* Release
-         
-      - name: Build plugin
-        working-directory: OEPlugins/OE-plugin-latency-tracker/Build 
+          ref: v1.1.0
+
+      - name: Setup environment
+        working-directory: plugin-GUI
+        shell: bash
         run: |
+          mkdir -p Build
+          cd Build
           cmake -G "Visual Studio 17 2022" -A x64 ..
-          cd ..
-          msbuild Build/ALL_BUILD.vcxproj -p:Configuration=Release -p:Platform=x64
-          
-      - name: Release
-        uses: softprops/action-gh-release@v1
-#         if: startsWith(github.ref, 'refs/tags/')
+          curl --fail --show-error --location --retry 3 -o oebuild.zip https://github.com/open-ephys/plugin-GUI/releases/download/v1.1.0/open-ephys-v1.1.0-windows.zip
+          7z x oebuild.zip
+          mkdir -p Release
+          mv open-ephys/* Release/
+          test -f Release/open-ephys.lib
+
+      - name: Build plugin
+        working-directory: OEPlugins/OE-plugin-latency-tracker
+        shell: bash
+        run: |
+          mkdir -p Build
+          cd Build
+          cmake -G "Visual Studio 17 2022" -A x64 ..
+          cmake --build . --config Release --parallel
+          ls -la Release/*.dll
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{github.ref_name}}
+          name: APTrack-windows
+          path: OEPlugins/OE-plugin-latency-tracker/Build/Release/*.dll
+          if-no-files-found: error
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
           files: 'OEPlugins/OE-plugin-latency-tracker/Build/Release/*.dll'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
